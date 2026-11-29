@@ -54,7 +54,9 @@ TERRENO = f"{NGINX}/terreno/v1"
 RAIOS = f"{NGINX}/raios/v1/ponto"
 METEO = os.environ.get("RETRATO_METEO", "/var/cache/amaview-meteo/meteo/v1")
 FUMACA = os.environ.get("RETRATO_FUMACA", "/var/cache/amaview-fumaca/fumaca/v2")
-CEMADEN = os.environ.get("RETRATO_CEMADEN", "https://helvecioneto.github.io/AmaView-dados/cemaden")
+# Do disco, como a meteorologia e a fumaça: o ciclo do agendador/dados publica aqui
+# a cada 15 min. Até 29/11/2026 lia do GitHub Pages, parado desde 08/11.
+CEMADEN = os.environ.get("RETRATO_CEMADEN", "/var/cache/amaview-dados/dados/cemaden")
 AGENTE = "AmaView-retrato/1 (+https://amaview.com.br)"
 
 # Os mesmos números da página (src/denuncia/evidencias.ts e src/raios/api.ts).
@@ -120,7 +122,10 @@ def cemaden_publicado() -> tuple[dict, dict]:
     """O cadastro e a grade do CEMADEN, guardados 10 min na memória (o pipeline publica a cada 15 min)."""
     with _cemaden_trava:
         if _cemaden["dado"] is None or time.time() - _cemaden["t"] > 600:
-            _cemaden["dado"] = (baixar_json(f"{CEMADEN}/estacoes.json"), baixar_json(f"{CEMADEN}/serie.json"))
+            # A pasta publicada é um link para uma versão inteira: resolvido uma vez,
+            # o cadastro e a grade saem da mesma rodada, mesmo no meio de uma troca.
+            pasta = os.path.realpath(CEMADEN)
+            _cemaden["dado"] = (ler_json(os.path.join(pasta, "estacoes.json")), ler_json(os.path.join(pasta, "serie.json")))
             _cemaden["t"] = time.time()
         return _cemaden["dado"]
 

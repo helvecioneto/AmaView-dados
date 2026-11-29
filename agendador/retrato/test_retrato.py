@@ -47,6 +47,20 @@ class Recortes(unittest.TestCase):
         self.assertEqual(r["estacoes"]["estacoes"], [{"c": "P1", "x": -52.5, "y": -6.7}])
         self.assertEqual(r["serie"], {"t0": 5, "slots": 2, "passoMin": 10, "estacoes": ["P1"], "v": [[1, 2]]})
 
+    def test_cemaden_do_disco_pela_versao_do_link(self):
+        # O ciclo publica /dados/cemaden como link para versoes/cemaden.<carimbo>.
+        raiz = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, raiz)
+        versao = os.path.join(raiz, "cemaden.20261129T114800Z")
+        os.mkdir(versao)
+        for nome, dado in (("estacoes.json", '{"estacoes": []}'), ("serie.json", '{"v": [[1]]}')):
+            with open(os.path.join(versao, nome), "w", encoding="utf-8") as f:
+                f.write(dado)
+        os.symlink(versao, os.path.join(raiz, "cemaden"))
+        with mock.patch.object(retrato, "CEMADEN", os.path.join(raiz, "cemaden")), \
+             mock.patch.dict(retrato._cemaden, {"t": 0.0, "dado": None}):
+            self.assertEqual(retrato.cemaden_publicado(), ({"estacoes": []}, {"v": [[1]]}))
+
     def test_fumaca_so_as_areas_perto(self):
         quadrado = lambda x, y: {"type": "Feature", "properties": {"km2": 3}, "geometry": {"type": "Polygon", "coordinates": [[[x, y], [x + 0.1, y], [x + 0.1, y + 0.1], [x, y]]]}}  # noqa: E731
         geo = {"type": "FeatureCollection", "features": [quadrado(-52.6, -6.6), quadrado(-45, -6.6)]}
