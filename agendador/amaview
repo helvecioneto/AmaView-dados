@@ -1255,8 +1255,11 @@ gravar_chave_github() {
   sudo cat "$DEPLOY_KEY.pub" | sed 's/^/    /'
   echo
   echo "  Testando…"
-  # O GitHub responde "successfully authenticated" e sai com 1 (não dá shell).
-  if sudo $SSH_GITHUB -T git@github.com 2>&1 | grep -q "successfully authenticated"; then
+  # O GitHub responde "successfully authenticated" e sai com 1 (não dá shell):
+  # a resposta vai para uma variável antes do grep, senão o pipefail leva o 1.
+  local resp
+  resp="$(sudo $SSH_GITHUB -T git@github.com 2>&1)"
+  if printf '%s' "$resp" | grep -q "successfully authenticated"; then
     verde "  aceita pelo GitHub"
   else
     amarelo "  ainda não aceita — cadastre a parte pública e rode 'amaview chave github' de novo"
