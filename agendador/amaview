@@ -14,23 +14,29 @@
 #   amaview chave redemet       grava a chave da API da REDEMET (radares do DECEA; sem eco; testa antes)
 #   amaview chave hydrocron     grava a chave opcional do Hydrocron (SWOT; sem eco; testa antes)
 #   amaview chave opensky       grava a conta opcional da OpenSky (reserva das aeronaves; sem eco; testa antes)
+#   amaview chave github        gera a chave de leitura do repositório (privado) e mostra a parte pública; testa
 #   amaview disparar [g] roda um ciclo agora (chuva, radar ou sondagem)
 #   amaview logs [n]     últimas execuções
 #   amaview parar        desliga os timers
 #   amaview remover      desinstala tudo (menos as chaves)
 #
-# O agendamento do GitHub Actions não é confiável — medido: 135 min de
-# intervalo médio quando o pedido era 15. Esta máquina é o relógio de verdade.
+# Esta máquina é o relógio e o servidor de todos os dados do AmaView: o
+# agendamento do GitHub Actions não era confiável (135 min de intervalo médio
+# quando o pedido era 15) e o Actions + Pages saiu em 08/11/2026.
 set -uo pipefail
 
-REPO_URL="https://github.com/helvecioneto/AmaView-dados"
+# Privado desde 29/11/2026: clone e pull por SSH, com uma chave só de leitura
+# (deploy key) gerada aqui por `amaview chave github`.
+REPO_URL="git@github.com:helvecioneto/AmaView-dados.git"
 DESTINO="/opt/amaview"
+DEPLOY_KEY="/etc/amaview/github-deploy"
+GITHUB_HOSTS="/etc/amaview/github-known_hosts"
+SSH_GITHUB="ssh -i $DEPLOY_KEY -o IdentitiesOnly=yes -o UserKnownHostsFile=$GITHUB_HOSTS -o StrictHostKeyChecking=yes -o BatchMode=yes"
 # Desde 08/11/2026 esta máquina RODA o AmaView-dados (agendador/dados) e
 # serve em /dados/, no lugar do GitHub Actions + Pages. Os disparos antigos
 # (amaview-chuva/amaview-sondagem → workflow_dispatch) saem no `instalar`.
 UNIDADES="amaview-dados-chuva amaview-dados-radar amaview-dados-sondagem"
 DISPAROS_ANTIGOS="amaview-chuva amaview-sondagem"
-TOKEN="/etc/amaview/token"
 DADOS_ENV="/etc/amaview/dados.env"
 # Node oficial, versão e checksum fixos (o do apt do Ubuntu 24.04 é o 18).
 NODE_VERSAO="24.22.2"
@@ -65,12 +71,24 @@ ligar_timers() {
 instalar() {
   titulo "Instalando"
   sudo mkdir -p "$DESTINO" /etc/amaview
-  if [ -d "$DESTINO/.git" ]; then
-    sudo git -C "$DESTINO" pull -q && echo "  repositório atualizado"
-  else
-    sudo git clone -q "$REPO_URL" "$DESTINO" && echo "  repositório clonado"
+  if ! sudo test -f "$DEPLOY_KEY"; then
+    vermelho "  sem a chave de leitura do GitHub (o repositório é privado) — rode antes: amaview chave github"
+    return 1
   fi
-  sudo chmod +x "$DESTINO/agendador/disparar.py" "$DESTINO/agendador/dados/ciclo.sh"
+  hosts_github
+  if [ -d "$DESTINO/.git" ]; then
+    # Também converte o clone antigo, que era por HTTPS sem senha.
+    sudo git -C "$DESTINO" remote set-url origin "$REPO_URL"
+    sudo git -C "$DESTINO" config core.sshCommand "$SSH_GITHUB"
+    sudo git -C "$DESTINO" pull -q && echo "  repositório atualizado" \
+      || vermelho "  git pull falhou — sigo com o código que já está em $DESTINO (confira: amaview chave github)"
+  else
+    sudo git -c core.sshCommand="$SSH_GITHUB" clone -q "$REPO_URL" "$DESTINO" \
+      && sudo git -C "$DESTINO" config core.sshCommand "$SSH_GITHUB" \
+      && echo "  repositório clonado" \
+      || { vermelho "  git clone falhou — confira: amaview chave github"; return 1; }
+  fi
+  sudo chmod +x "$DESTINO/agendador/dados/ciclo.sh"
   # Os disparos do GitHub saíram: quem roda agora é o agendador/dados.
   for u in $DISPAROS_ANTIGOS; do
     if [ -e "/etc/systemd/system/$u.timer" ]; then
@@ -1207,30 +1225,41 @@ if m: print(f"  0,5 km (banda 02): {m.get("quadros")} quadros · último {m.get(
   fi
 }
 
-gravar_token() {
-  titulo "Token"
-  echo "  Crie um fine-grained PAT em:"
-  echo "    https://github.com/settings/tokens?type=beta"
-  echo "  Acesso só a AmaView-dados · permissão 'Actions: Read and write'."
-  echo
-  # -s para não ecoar: o token não entra na tela nem no histórico, e como vai
-  # por stdin também não aparece na lista de processos.
-  read -rsp "  Cole o token (não aparece na tela): " t
-  echo
-  t="$(printf '%s' "$t" | tr -d '[:space:]')"
-  if [ -z "$t" ]; then vermelho "  nada colado; nada gravado"; return 1; fi
+# Chaves de host do GitHub, fixas (as de `gh api meta`, conferidas em 29/11/2026
+# com as impressões digitais publicadas): sem elas o primeiro SSH perguntaria,
+# e aceitar às cegas abriria a porta para um impostor no meio do caminho.
+hosts_github() {
+  sudo tee "$GITHUB_HOSTS" >/dev/null <<'HOSTS'
+github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
+github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
+HOSTS
+}
 
-  sudo install -m 600 /dev/null "$TOKEN"
-  printf '%s\n' "$t" | sudo tee "$TOKEN" >/dev/null
-  unset t
-  verde "  gravado em $TOKEN (modo 600, só root lê)"
-
+# Chave de leitura do repositório (deploy key), que o `instalar` usa no clone e
+# no pull. Gerada aqui: a parte privada nunca sai da máquina (600, só o root
+# lê); a pública vai em Settings → Deploy keys do AmaView-dados, SEM escrita.
+# Rodar de novo não troca a chave: só mostra e testa.
+gravar_chave_github() {
+  titulo "Chave de leitura do GitHub"
+  sudo mkdir -p /etc/amaview
+  hosts_github
+  if ! sudo test -f "$DEPLOY_KEY"; then
+    sudo ssh-keygen -q -t ed25519 -N '' -C "amaview-oracle (leitura)" -f "$DEPLOY_KEY" \
+      && verde "  chave nova em $DEPLOY_KEY (600, só o root lê)" \
+      || { vermelho "  não consegui gerar a chave"; return 1; }
+  fi
+  echo "  Parte pública — cadastre em github.com/helvecioneto/AmaView-dados →"
+  echo "  Settings → Deploy keys → Add deploy key, SEM marcar \"Allow write access\":"
+  echo
+  sudo cat "$DEPLOY_KEY.pub" | sed 's/^/    /'
   echo
   echo "  Testando…"
-  if sudo "$DESTINO/agendador/disparar.py" chuva.yml; then
-    verde "  aceito"
+  # O GitHub responde "successfully authenticated" e sai com 1 (não dá shell).
+  if sudo $SSH_GITHUB -T git@github.com 2>&1 | grep -q "successfully authenticated"; then
+    verde "  aceita pelo GitHub"
   else
-    vermelho "  o token não foi aceito — confira a permissão e rode 'amaview token' de novo"
+    amarelo "  ainda não aceita — cadastre a parte pública e rode 'amaview chave github' de novo"
     return 1
   fi
 }
@@ -1405,6 +1434,7 @@ case "${1:-status}" in
       redemet) gravar_chave_redemet "${3:-}" ;;
       hydrocron) gravar_chave_hydrocron "${3:-}" ;;
       opensky) gravar_conta_opensky "${3:-}" ;;
+      github) gravar_chave_github ;;
       *) gravar_chave "${2:-}" "${3:-}" ;;
     esac
     ;;
@@ -1443,6 +1473,6 @@ case "${1:-status}" in
     ;;
   status | '') situacao ;;
   *)
-    sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'
     ;;
 esac

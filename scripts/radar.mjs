@@ -98,7 +98,7 @@ const RAIZ = join(dirname(fileURLToPath(import.meta.url)), '..');
 const caminho = (v, padrao) => (isAbsolute(v ?? '') ? v : join(RAIZ, v || padrao));
 const SAIDA = caminho(process.env.SAIDA, 'site');
 const DEPOSITO = caminho(process.env.RADAR_DEPOSITO, 'radar-cache');
-const BASE_URL = (process.env.BASE_URL || 'https://helvecioneto.github.io/AmaView-dados').replace(/\/+$/, '');
+const BASE_URL = (process.env.BASE_URL || 'https://dados.amaview.com.br/dados').replace(/\/+$/, '');
 const SIPAM_URL = (process.env.SIPAM_URL || 'https://siger.sipam.gov.br/radar').replace(/\/+$/, '');
 const SIPAM_WFS =
   process.env.SIPAM_WFS ||

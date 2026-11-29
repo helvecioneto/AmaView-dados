@@ -12,7 +12,7 @@
  * 154 estações a cada ciclo da chuva seriam ~15 mil requisições diárias a um
  * serviço público para um dado que não mudou. O passo confere o carimbo da
  * publicação anterior e só trabalha se venceu; nos outros ciclos sai em
- * silêncio e o `preservar.mjs` mantém a pasta no ar.
+ * silêncio e a pasta que já está no ar continua (agendador/dados/ciclo.sh).
  *
  *   node scripts/rios.mjs
  *
@@ -46,7 +46,7 @@ import {
 
 const RAIZ = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SAIDA = isAbsolute(process.env.SAIDA ?? '') ? process.env.SAIDA : join(RAIZ, process.env.SAIDA || 'site');
-const BASE_URL = process.env.BASE_URL || 'https://helvecioneto.github.io/AmaView-dados';
+const BASE_URL = process.env.BASE_URL || 'https://dados.amaview.com.br/dados';
 const FORCAR = process.env.FORCAR_RIOS === '1';
 
 /**
@@ -370,8 +370,8 @@ main()
   .catch(async (e) => {
     console.error(`\nFALHOU: ${e.message}`);
     await anunciar(false);
-    // O passo roda com `continue-on-error`: a chuva publica do mesmo jeito e o
-    // `preservar.mjs` restaura a pasta `rios/` do ar.
+    // O ciclo (agendador/dados/ciclo.sh) segue para a próxima camada e deixa no
+    // ar a pasta `rios/` anterior.
     process.exitCode = 1;
   })
   .finally(() => {

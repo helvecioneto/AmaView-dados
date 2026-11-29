@@ -20,7 +20,7 @@ import { instantesDeSondagem, sondagem, trajetoria, urlSkewT } from './wyoming.m
 const RAIZ = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SAIDA = isAbsolute(process.env.SAIDA ?? '') ? process.env.SAIDA : join(RAIZ, process.env.SAIDA || 'site');
 /** De onde reler a publicação anterior (para herdar a estação que falhar). */
-const BASE_URL = (process.env.BASE_URL || 'https://helvecioneto.github.io/AmaView-dados').replace(/\/+$/, '');
+const BASE_URL = (process.env.BASE_URL || 'https://dados.amaview.com.br/dados').replace(/\/+$/, '');
 
 /**
  * Perfis da publicação anterior, ou [] se não der para ler. Uma estação que

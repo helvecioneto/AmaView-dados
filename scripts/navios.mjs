@@ -42,7 +42,7 @@ import {
 
 const RAIZ = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SAIDA = isAbsolute(process.env.SAIDA ?? '') ? process.env.SAIDA : join(RAIZ, process.env.SAIDA || 'site');
-const BASE_URL = process.env.BASE_URL || 'https://helvecioneto.github.io/AmaView-dados';
+const BASE_URL = process.env.BASE_URL || 'https://dados.amaview.com.br/dados';
 const JANELA_MS = Number(process.env.AIS_JANELA_MS) || 90_000;
 
 /** Lê um arquivo da publicação anterior. Ausência não é erro: é o 1º ciclo. */
@@ -313,9 +313,9 @@ async function escrever(rel, obj) {
 main()
   .catch((e) => {
     console.error(`\nFALHOU: ${e.message}`);
-    // O passo roda com `continue-on-error`: a chuva publica mesmo assim, e o
-    // `preservar.mjs` restaura a pasta `navios/` do ar. Uma falha aqui nunca
-    // pode derrubar a camada principal do portal.
+    // O ciclo (agendador/dados/ciclo.sh) segue para a próxima camada e deixa no
+    // ar a pasta `navios/` anterior. Uma falha aqui nunca pode derrubar a
+    // camada principal do portal.
     process.exitCode = 1;
   })
   .finally(() => {

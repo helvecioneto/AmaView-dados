@@ -1,11 +1,15 @@
 # AmaView · Dados
 
-Cache aberto dos dados da **Rede Observacional do CEMADEN** para a Amazônia
-Legal, republicado a cada 10 minutos em formato pronto para animação no tempo.
+Cache dos dados públicos que o navegador não consegue ler direto da fonte
+(CEMADEN, radiossondas, rios, radares, embarcações e as camadas do
+[`agendador/`](agendador/)), republicados em formato pronto para animação no tempo.
 
-Consumido por [AmaView](https://helvecioneto.github.io/AmaView/).
+Consumido por [AmaView](https://amaview.com.br/).
 
-**Publicado em:** <https://helvecioneto.github.io/AmaView-dados/>
+**Publicado em:** <https://dados.amaview.com.br/dados/> (camadas do
+`scripts/`) e nos caminhos de cada serviço do `agendador/`, todos servidos
+pela máquina da Oracle. O GitHub Actions e o Pages saíram em 08/11/2026; o
+repositório é privado desde 29/11/2026.
 
 ---
 
@@ -49,17 +53,15 @@ Três problemas, resolvidos de uma vez:
    `resources.cemaden.gov.br` não manda cabeçalho de CORS e
    `sws.cemaden.gov.br` só libera o próprio portal. O SIPAM também não manda:
    o navegador não lê a listagem dos radares, e um PNG carregado sem CORS
-   "suja" o canvas do mapa e quebra a exportação de vídeo. O GitHub Pages
+   "suja" o canvas do mapa e quebra a exportação de vídeo. O nginx da Oracle
    serve com `Access-Control-Allow-Origin: *`.
 2. **Segredo.** O token da API não pode viver num front estático — ficaria
-   legível no bundle. Aqui ele é um *secret* do Actions e nunca sai do runner.
+   legível no bundle. Aqui a conta fica em `/etc/amaview/dados.env`, na Oracle,
+   e nunca sai de lá.
 3. **Limite de uso.** A PED permite 12 requisições/minuto por usuário. Como
-   quem fala com o CEMADEN é este workflow, e não os visitantes, o consumo é
-   **fixo em 9 requisições por ciclo** — não importa se o AmaView tem um
+   quem fala com o CEMADEN é o ciclo da Oracle, e não os visitantes, o consumo
+   é **fixo em 9 requisições por ciclo** — não importa se o AmaView tem um
    usuário ou cem mil.
-
-O repositório é público para que os minutos de Actions sejam gratuitos e para
-que o recache seja auditável por quem quiser conferir a origem do dado.
 
 ---
 
@@ -376,90 +378,63 @@ para sondar se vale a pena rebaixar a série.
 
 ## Como funciona
 
-Dois workflows, com cadências diferentes porque as fontes são diferentes:
+Tudo roda na máquina da Oracle, pelo [`agendador/dados/ciclo.sh`](agendador/dados/ciclo.sh),
+com três timers do systemd e cadências diferentes porque as fontes são diferentes:
 
-| Workflow | Cadência | O que faz | Por quê |
+| Timer | Cadência | O que faz | Por quê |
 |---|---|---|---|
-| `chuva.yml` | a cada 15 min | CEMADEN **+ embarcações (AIS) + rios (ANA) + radares (SIPAM)** | o CEMADEN publica de 10 em 10 min |
-| `sondagem.yml` | 4×/dia | radiossonda | o balão sobe 2×/dia e o dado aparece ~7 h depois |
+| `amaview-dados-radar` | a cada 5 min | radares do SIPAM e da REDEMET | o SIPAM publica cada varredura (de 10 em 10 min) com 10–21 min de atraso, sem horário fixo |
+| `amaview-dados-chuva` | a cada 15 min | CEMADEN, embarcações (AIS) e rios (ANA, 1×/h) | o CEMADEN publica de 10 em 10 min |
+| `amaview-dados-sondagem` | 4×/dia | radiossonda | o balão sobe 2×/dia e o dado aparece ~7 h depois |
 
-Só a **chuva publica** no Pages. A sondagem busca no Wyoming e **entrega pelo
-cache do Actions** (`site/sondagem`, chave `sondagem-v1-<run>`); o ciclo da
-chuva restaura a entrega mais nova antes de publicar, e a relê do Pages se não
-houver nenhuma. O dado vai ao ar até 15 min depois da busca.
+Até 08/11/2026 isso rodava no GitHub Actions e saía pelo Pages; em três dias o
+GitHub parou o dado duas vezes sem erro nenhum (o motivo está no topo do
+`ciclo.sh`), e os workflows saíram de vez em 29/11/2026.
 
-A sondagem publicava por conta própria, no mesmo grupo `publicar-pages`, e saiu
-dele por dois motivos: pendente atrás da chuva, ela era cancelada em silêncio
-quando chegava o ciclo seguinte; e a busca leva de 6 a 12 min, que ela passava
-segurando o grupo e atrasando a chuva.
-
-As embarcações rodam **dentro** do ciclo da chuva, e não num workflow próprio.
-O grupo `publicar-pages` guarda no máximo uma execução rodando e uma pendente:
-quando uma terceira entra, a pendente é **cancelada** — em silêncio, com status
-`cancelled` e não `failure`. Outro workflow na mesma cadência comeria ciclos da
-chuva sem ninguém perceber. O passo do AIS roda com
-`continue-on-error`: se a fonte estiver fora, a chuva publica do mesmo jeito.
+Cada camada é uma pasta em `/var/cache/amaview-dados/dados/<camada>`, servida
+pelo nginx em `/dados/`. O script de cada camada escreve numa pasta de
+trabalho nova; ela só vai ao ar se o script terminou bem e o resultado passou
+na conferência (arquivos obrigatórios, JSON legível, a regra da camada). Ir ao
+ar é trocar um link simbólico — quem está baixando nunca vê uma pasta pela
+metade —, e um ciclo que falha deixa no ar o anterior. As camadas de um grupo
+são independentes: a chuva não cai porque o AIS caiu.
 
 O passo dos **rios** roda só de hora em hora, e não a cada ciclo: o nível de um
 rio amazônico muda de 5 a 30 cm por DIA, e 154 estações a cada 15 min seriam
 ~15 mil requisições diárias a um serviço público para um dado que não mudou. O
 próprio script confere o carimbo da publicação anterior e sai em silêncio
-quando ainda não venceu, avisando o workflow pelo output `rodou`.
+quando ainda não venceu.
 
-O passo dos **radares** também roda dentro do ciclo da chuva, mas é a única
-camada cujo estado entre ciclos **não** vem do Pages. São ~4.700 PNG e ~85 MB
-para 48 h; reler isso do Pages a cada 15 min seriam ~8 GB por dia, **240 GB
-por mês — mais que o dobro do limite brando de banda do Pages** (100 GB/mês),
-gasto só pelo próprio workflow, antes do primeiro visitante. Então o depósito
-dos PNG vai no **cache do Actions** (`radar-cache/`, fora de `site/`):
+Os **radares** guardam o depósito dos PNG (~4.700 arquivos, ~85 MB para 48 h)
+ao lado da saída, em `/var/cache/amaview-dados/radar-deposito`, e publicam por
+hard link, sem copiar tudo a cada 5 min:
 
-- cada ciclo restaura a entrada mais recente (`radar-v1-*`), lista os 22
-  diretórios do SIPAM (~12 KB cada com gzip), baixa só o que chegou (~25 PNG
-  por ciclo, uns 5 s), poda o que saiu da janela e copia para `site/radar/`;
-- a entrada nova é salva **antes** do deploy, com chave única por execução
-  (entrada de cache é imutável). Uma faxina no fim apaga as antigas e deixa as
-  duas mais novas — sem ela, 96 entradas de ~85 MB por dia passariam dos 10 GB
-  de cache do repositório em pouco mais de um dia, e o GitHub despejaria por
-  conta própria;
-- cache perdido (despejado, ou a estreia) não é erro: o que está no manifesto
-  no ar vem do Pages — raro, então a banda não pesa —, e o resto do SIPAM;
-- os downloads do SIPAM vão do **mais novo para o mais antigo**, no máximo 4
-  por vez, com prazo de 4 min: o que não couber fica para o ciclo seguinte, e
-  na estreia a janela se preenche para trás em poucos ciclos;
+- cada ciclo lista os diretórios do SIPAM (~12 KB cada com gzip), baixa só o
+  que chegou, poda o que saiu da janela e liga o resto na pasta nova;
+- depósito perdido não é erro: o que está no manifesto no ar vem do próprio
+  `/dados/`, e o resto do SIPAM;
+- os downloads vão do **mais novo para o mais antigo**, no máximo 4 por vez,
+  com prazo: o que não couber fica para o ciclo seguinte, e na estreia a janela
+  se preenche para trás em poucos ciclos;
 - listagem que falha mantém o que já havia no depósito para aquele radar
-  (`herdado`). Se **todas** falharem, o passo falha sem tocar no depósito, e o
-  `radar.mjs --preservar` publica o do ciclo anterior.
-
-O workflow das sondagens também restaura esse cache (só restaura; quem salva
-é a chuva) e roda o mesmo `--preservar`, porque publica o site inteiro.
+  (`herdado`).
 
 Buscar as sondagens a cada 15 min eram **~8.000 requisições diárias** a um
 servidor acadêmico sem SLA para um dado que muda duas vezes. Agora são ~340.
 
-Os dois publicam no MESMO site do Pages, e cada publicação substitui o site
-inteiro — então cada um restaura a pasta do outro (`preservar.mjs`) antes de
-publicar, e ambos usam o mesmo grupo de concorrência para nunca rodarem juntos.
-A pasta `radar/` volta do cache do Actions (`radar.mjs --preservar`), e só do
-Pages quando o cache se perdeu.
-Se a restauração falhar, o workflow falha: publicar sem metade dos dados é pior
-que não publicar.
-
 ```
-cron
-   └─ node scripts/build.mjs
-        ├─ lê a publicação ANTERIOR pela URL pública (é o estado entre ciclos)
-        ├─ com token  → PED /pcds-cadastro + /pcds/dados_rede, 1 par por UF
-        │               (9 UFs, espaçadas 6 s → dentro das 12 req/min)
-        ├─ sem token  → resources.cemaden.gov.br/dados/311_24.json (JSONP)
-        │               e empilha o instantâneo na última coluna
-        └─ escreve site/ → artifact do Pages
+timer (systemd)
+   └─ agendador/dados/ciclo.sh chuva
+        └─ node scripts/build.mjs
+             ├─ lê a publicação ANTERIOR pelo nginx local (é o estado entre ciclos)
+             ├─ com a conta → PED /pcds-cadastro + /pcds/dados_rede, 1 par por UF
+             │                (9 UFs, espaçadas 6 s → dentro das 12 req/min)
+             ├─ sem a conta → resources.cemaden.gov.br/dados/311_24.json (JSONP)
+             │                e empilha o instantâneo na última coluna
+             └─ escreve a pasta de trabalho → conferência → link no ar
 ```
 
-O workflow **não faz commit**. Os arquivos vão direto como artifact, então o
-histórico do git não cresce com 144 execuções por dia.
-
-Se qualquer passo falhar, o job para antes de publicar e **a versão anterior
-continua no ar** — uma falha temporária do CEMADEN não derruba a camada.
+Nada disso faz commit: o histórico do git não cresce com os ciclos.
 
 ### Sem token o produto já funciona
 
@@ -477,88 +452,39 @@ execução.
 
 ## Configuração
 
+A instalação, as chaves e a atualização da máquina estão em
+[`agendador/README.md`](agendador/README.md). O repositório é privado: a
+Oracle baixa o código por SSH com uma chave só de leitura (`amaview chave github`).
+
 ### Credenciais da PED (opcional, mas recomendado)
 
 O JWT da PED é de vida curta e o claim `exp` **não é confiável**: medido em
 produção, um token recém-emitido anunciou `exp` no passado e mesmo assim foi
-aceito, devolvendo as ~19 mil leituras do ciclo. De um jeito ou de outro não dá
-para guardar o token como secret num cron de 10 minutos. O que fica guardado
-são as **credenciais**, e cada execução pede um token novo, que existe só na
-memória do runner.
+aceito, devolvendo as ~19 mil leituras do ciclo. O que fica guardado são as
+**credenciais**, e cada ciclo pede um token novo, que existe só na memória do
+processo.
 
 Por isso o `exp` nunca decide se a chamada será feita — quem dá a palavra final
 é a própria API, e uma recusa dela cai na fonte aberta sem derrubar a camada.
 
 1. Cadastre-se em <https://ped.cemaden.gov.br/> → *Cadastrar Usuário*.
-2. Neste repositório: **Settings → Secrets and variables → Actions → New
-   repository secret**, dois secrets:
-   - `CEMADEN_EMAIL` — o e-mail da conta
-   - `CEMADEN_SENHA` — a senha da conta
+2. Na Oracle: `sudo amaview chave cemaden` (e-mail e senha, sem eco; testa
+   antes de gravar em `/etc/amaview/dados.env`).
 
-Sem os secrets o workflow roda no modo aberto, sem falhar.
+Sem a conta o ciclo roda no modo aberto, sem falhar.
 
 `CEMADEN_TOKEN` ainda é aceito para execução manual e depuração, mas o script
 avisa quando ele está perto de expirar e cai na fonte aberta depois disso.
 
-### Cadência de verdade (opcional)
-
-**O agendamento do GitHub Actions não é confiável.** Medido neste repositório:
-pedindo um ciclo a cada 15 minutos, o intervalo real entre disparos foi de
-**135 minutos em média** (mediana 153). Um pedido anterior de 10 minutos não
-disparou uma única vez em 1h42. Isso é comportamento conhecido — o GitHub
-descarta agendamentos sob carga, sem aviso e sem repor.
-
-Não há conserto dentro do GitHub:
-
-- **mais linhas de `cron`** ajudam na margem (já são duas), mas continuam
-  sujeitas ao mesmo descarte;
-- um **workflow que dorme** e se redispara funcionaria, mas queimaria ~22
-  horas de runner por dia só esperando. É infraestrutura compartilhada e
-  gratuita: gastar isso para dormir é o mesmo desperdício que evitamos ao
-  parar de bater no servidor do Wyoming de 15 em 15 minutos.
-
-O conserto é chamar o `workflow_dispatch` **de fora** — para os dois workflows.
-A sondagem aprendeu isso da pior forma: em 21/09/2026, dependendo só do
-`schedule`, passou 12 h sem atualizar (de dois horários vencidos, o GitHub
-entregou um, com ~4 h de atraso). O agendador em [`agendador/`](agendador/)
-dispara a chuva a cada 15 min e a sondagem nos seus quatro horários:
-
-```
-POST https://api.github.com/repos/helvecioneto/AmaView-dados/actions/workflows/chuva.yml/dispatches
-Authorization: Bearer <TOKEN>
-Accept: application/vnd.github+json
-Content-Type: application/json
-
-{"ref":"main"}
-```
-
-Resposta `204` significa aceito. Testado: o ciclo começa em segundos.
-
-Para montar isso:
-
-1. Crie um **fine-grained PAT** em <https://github.com/settings/tokens?type=beta>
-   com acesso só a este repositório e a permissão **Actions: Read and write**.
-   Nada além disso — esse token só serve para apertar este botão.
-2. Cadastre a chamada num agendador gratuito que rode a cada 15 min
-   (<https://cron-job.org>, um Cron Trigger do Cloudflare Workers, ou qualquer
-   máquina sua com `cron`).
-3. Guarde o token no agendador, nunca no repositório.
-
-Com isso o `schedule` vira só a rede de segurança: se o agendador externo
-cair, os disparos irregulares do GitHub ainda mantêm o dado vivo.
-
 O AmaView avisa sozinho quando o dado envelhece (faixa no painel e ponto
-amarelo no trilho, acima de 45 min), então uma falha do agendador aparece em
-vez de passar batida.
-
-### Pages
-
-**Settings → Pages → Source: GitHub Actions.**
+amarelo no trilho, acima de 45 min), então uma falha do ciclo aparece em vez de
+passar batida.
 
 ### Variável opcional
 
-`BASE_URL` (Settings → Variables) sobrescreve a URL de onde a publicação
-anterior é relida. Só é preciso mudar se o repositório for renomeado.
+`BASE_URL` sobrescreve a URL de onde a publicação anterior é relida. O
+`ciclo.sh` sempre passa o nginx local; o padrão dos scripts
+(`https://dados.amaview.com.br/dados`) só vale para quem roda um script à mão.
 
 ---
 

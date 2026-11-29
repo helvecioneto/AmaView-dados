@@ -54,7 +54,7 @@ import {
 
 const RAIZ = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SAIDA = isAbsolute(process.env.SAIDA ?? '') ? process.env.SAIDA : join(RAIZ, process.env.SAIDA || 'site');
-const BASE_URL = process.env.BASE_URL || 'https://helvecioneto.github.io/AmaView-dados';
+const BASE_URL = process.env.BASE_URL || 'https://dados.amaview.com.br/dados';
 const TOKEN_FIXO = process.env.CEMADEN_TOKEN?.trim() || null;
 const EMAIL = process.env.CEMADEN_EMAIL?.trim() || null;
 const SENHA = process.env.CEMADEN_SENHA || null;

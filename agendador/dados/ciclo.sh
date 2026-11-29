@@ -18,7 +18,8 @@
 # Os scripts são os mesmos do workflow (scripts/*.mjs). O que muda:
 # - SAIDA é uma pasta de trabalho nova a cada ciclo;
 # - BASE_URL (de onde cada script relê a publicação anterior) é o próprio
-#   nginx desta máquina; na estreia de uma camada, o Pages, uma vez só;
+#   nginx desta máquina. Camada nova começa do zero, como na estreia no Actions
+#   (a volta ao Pages saiu em 29/11/2026, com o repositório privado);
 # - a camada só vai ao ar se o script terminou bem e o resultado passou na
 #   conferência. Ir ao ar é trocar um link simbólico (rename atômico): quem
 #   está baixando nunca vê uma pasta pela metade, e um ciclo que falha deixa
@@ -33,14 +34,11 @@ PUB="$RAIZ/dados"         # o que o nginx serve: /dados/<camada> → versoes/<ca
 VERSOES="$RAIZ/versoes"
 # http e IP: não depende do certificado (de ~6 dias) nem de DNS.
 LOCAL="${DADOS_LOCAL:-http://147.15.84.134/dados}"
-PAGES="https://helvecioneto.github.io/AmaView-dados"
 export PATH="/opt/node/bin:$PATH"
 
 mkdir -p "$PUB" "$VERSOES" "$ESTADO"
 TRAB="$(mktemp -d "$RAIZ/trabalho.$GRUPO.XXXXXX")"
 trap 'rm -rf "$TRAB"' EXIT
-
-no_ar() { [ -e "$PUB/$1" ]; }
 
 # Valida a pasta $TRAB/<camada>: pelo menos um arquivo, todo JSON legível, e
 # a conferência específica da camada (a mesma do workflow).
@@ -100,10 +98,8 @@ publicar() {
 # o AIS caiu, a lição de 09/10).
 rodar() {
   local c="$1"; shift
-  local base="$LOCAL"
-  no_ar "$c" || base="$PAGES"
   rm -rf "${TRAB:?}/$c"
-  if (cd "$CODIGO" && SAIDA="$TRAB" BASE_URL="$base" timeout --kill-after=30 "${PRAZO:-8m}" node "$@"); then
+  if (cd "$CODIGO" && SAIDA="$TRAB" BASE_URL="$LOCAL" timeout --kill-after=30 "${PRAZO:-8m}" node "$@"); then
     if [ ! -d "$TRAB/$c" ]; then
       echo "  $c: nada novo (o script não precisou rodar)"
       return 0
@@ -119,21 +115,6 @@ rodar() {
   FALHAS=$((FALHAS + 1))
 }
 
-# Estreia de uma camada: traz a publicação do Pages uma vez, para não perder a
-# história (a série do CEMADEN, as datas dos rios) nem começar com o mapa vazio.
-estrear() {
-  local c="$1"
-  no_ar "$c" && return 0
-  echo "  $c: estreia — trazendo a publicação do Pages"
-  if (cd "$CODIGO" && SAIDA="$TRAB" BASE_URL="$PAGES" PRIMEIRA_PUBLICACAO=1 node scripts/preservar.mjs "$c") \
-    && [ -d "$TRAB/$c" ] && conferir "$c"; then
-    publicar "$c"
-  else
-    rm -rf "${TRAB:?}/$c"
-    echo "  $c: sem publicação no Pages para trazer" >&2
-  fi
-}
-
 FALHAS=0
 case "$GRUPO" in
   radar)
@@ -147,7 +128,6 @@ case "$GRUPO" in
       RADAR_PRAZO_MIN="${RADAR_PRAZO_MIN:-3.5}" rodar radar scripts/radar.mjs
     ;;
   chuva)
-    for c in cemaden navios rios; do estrear "$c"; done
     # Sem a conta da PED o build.mjs usa o modo público (só a leitura mais
     # nova; a série cresce ciclo a ciclo). Com ela, a grade vem inteira.
     [ -n "${CEMADEN_EMAIL:-}${CEMADEN_TOKEN:-}" ] \
@@ -157,7 +137,6 @@ case "$GRUPO" in
     PRAZO=7m rodar rios scripts/rios.mjs
     ;;
   sondagem)
-    estrear sondagem
     PRAZO=25m rodar sondagem scripts/sondagem.mjs
     ;;
   *)

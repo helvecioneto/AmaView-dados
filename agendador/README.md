@@ -1,12 +1,15 @@
 # Agendador externo
 
 > **Desde 08/11/2026 esta máquina RODA o AmaView-dados** (`dados/`) e serve em
-> `https://147.15.84.134/dados/` — CEMADEN, radar, rios, embarcações e
-> sondagem —, no lugar do GitHub Actions + Pages. Os workflows `chuva.yml` e
-> `sondagem.yml` estão desligados no GitHub (`gh workflow enable` os traz de
-> volta). Motivo: em três dias o GitHub parou o dado duas vezes sem erro
-> nenhum (execuções fantasmas segurando o grupo de concorrência em 05/11; o
-> Pages aceitando deploys como "success" e servindo o site antigo em 08/11).
+> `https://147.15.84.134/dados/` (e `https://dados.amaview.com.br/dados/`) —
+> CEMADEN, radar, rios, embarcações e sondagem —, no lugar do GitHub Actions +
+> Pages. Motivo: em três dias o GitHub parou o dado duas vezes sem erro nenhum
+> (execuções fantasmas segurando o grupo de concorrência em 05/11; o Pages
+> aceitando deploys como "success" e servindo o site antigo em 08/11).
+>
+> **Desde 29/11/2026 o repositório é privado.** Saíram os workflows, o Pages e
+> o disparo do `workflow_dispatch` (`disparar.py` e o token); a máquina baixa o
+> código por SSH com uma chave só de leitura (ver [Primeira vez](#primeira-vez)).
 >
 > | Unidade | Quando | O quê |
 > |---|---|---|
@@ -25,28 +28,12 @@
 > Cada camada só vai ao ar (troca atômica de link simbólico) se o script
 > terminou bem e passou na conferência; senão fica a anterior. Conta da PED:
 > `sudo amaview chave cemaden` (sem ela, o CEMADEN roda no modo público).
-> `amaview disparar radar|chuva|sondagem` roda um ciclo na hora. O texto abaixo
-> descreve o arranjo antigo (disparo do `workflow_dispatch`).
+> `amaview disparar radar|chuva|sondagem` roda um ciclo na hora.
 
-O agendamento do GitHub Actions **não é confiável**. Medido neste repositório:
-pedindo um ciclo a cada 15 minutos, o intervalo real entre disparos foi de
-**135 minutos em média** (mediana 153). Um pedido anterior de 10 minutos não
-disparou uma única vez em 1h42.
-
-Isto aqui é o conserto: uma máquina com relógio de verdade aperta o botão do
-`workflow_dispatch` na hora certa. Um timer por workflow:
-
-| Unidade | Quando | Workflow |
-|---|---|---|
-| `amaview-chuva.timer` | a cada 15 min | `chuva.yml` |
-| `amaview-sondagem.timer` | 07:22, 10:22, 19:22 e 22:22 UTC | `sondagem.yml` |
-
-A sondagem entrou depois: dependia só do `schedule` do GitHub e, em
-21/09/2026, passou 12 h sem atualizar.
-
-O `schedule` do workflow continua ligado como **rede de segurança** — se esta
-máquina cair, os disparos irregulares do GitHub ainda mantêm o dado vivo, e o
-AmaView avisa quando ele envelhece.
+O agendamento do GitHub Actions **não era confiável**: pedindo um ciclo a cada
+15 minutos, o intervalo real entre disparos foi de **135 minutos em média**
+(mediana 153). Por isso esta máquina passou a ser o relógio, e desde 08/11 é
+também quem roda e serve.
 
 ## Por que systemd, e não cron
 
@@ -54,8 +41,8 @@ A máquina nem tem `cron` instalada, mas isso é detalhe. O timer do systemd é
 melhor para este trabalho:
 
 - `Persistent=true` **recupera o disparo perdido** depois de reinício ou queda
-  de rede, que é exatamente o que o GitHub não faz;
-- o log vai para o journald (`journalctl -u amaview-chuva -u amaview-sondagem`),
+  de rede, que é exatamente o que o GitHub não fazia;
+- o log vai para o journald (`journalctl -u amaview-dados@chuva -u amaview-dados@radar`),
   com código de saída de cada execução;
 - `RandomizedDelaySec` desloca do minuto cheio, que é quando todo mundo agenda.
 
@@ -65,25 +52,35 @@ Tudo pelo `amaview`, que fica em `~` e em `/usr/local/bin`:
 
 | Comando | O que faz |
 |---|---|
-| `amaview` | situação: timers, token, últimas execuções e frescor do dado |
-| `amaview instalar` | clona/atualiza, instala as unidades e liga os timers |
-| `amaview token` | grava o token (pede na tela, sem eco) |
+| `amaview` | situação: timers, últimas execuções, frescor do dado e cada serviço |
+| `amaview instalar` | clona/atualiza (por SSH), instala as unidades e liga os timers |
+| `amaview chave github` | gera a chave de leitura do repositório, mostra a parte pública e testa |
+| `amaview chave cemaden` | grava a conta da PED (sem eco; testa antes) |
 | `amaview chave purpleair` / `amaview chave openaq` | grava a chave opcional da qualidade do ar (sem eco; testa com uma chamada grátis antes; `… remover` apaga) |
 | `amaview chave hydrocron` | grava a chave opcional do Hydrocron, para o SWOT (sem eco; testa num pedido antes; `… remover` apaga) |
-| `amaview disparar [workflow]` | dispara um ciclo agora (`chuva.yml`, ou `sondagem.yml`) |
+| `amaview disparar [grupo]` | roda um ciclo agora (`chuva`, `radar` ou `sondagem`) |
 | `amaview logs [n]` | últimas execuções |
 | `amaview parar` | desliga os timers |
-| `amaview remover` | desinstala (mantém o token) |
+| `amaview remover` | desinstala (mantém as chaves) |
 
 ### Primeira vez
 
+O repositório é privado: antes do primeiro clone, a máquina precisa de uma
+chave de leitura (*deploy key*). Copie o `agendador/amaview` para `~` e:
+
 ```sh
+~/amaview chave github   # gera /etc/amaview/github-deploy e mostra a parte pública
+# GitHub → AmaView-dados → Settings → Deploy keys → Add deploy key,
+# SEM marcar "Allow write access"
+~/amaview chave github   # de novo: confere que o GitHub aceita
 ~/amaview instalar
-~/amaview token      # cola o PAT; ele testa e liga os timers sozinho
 ```
 
-O PAT vem de <https://github.com/settings/tokens?type=beta>, com acesso só a
-este repositório e permissão **Actions: Read and write**.
+A chave privada fica em `/etc/amaview/github-deploy` (600, só o root lê) e
+nunca sai da máquina. As chaves de host do GitHub vão fixas no script
+(`/etc/amaview/github-known_hosts`), conferidas com as impressões digitais
+publicadas: o primeiro SSH não pergunta nada, e um impostor no meio do caminho
+é recusado.
 
 ### Atualizar
 
@@ -786,8 +783,10 @@ dias, INMET e fumaça em 48 h, chuva do CEMADEN em 24 h.
     local, que já tem a resposta em cache;
   - as estações do INMET a até 150 km e as áreas de fumaça perto do ponto,
     nos quadros a até 30 min do foco, lidas dos arquivos da máquina;
-  - os pluviômetros do CEMADEN a até 50 km. O cadastro e a grade publicados
-    no Pages ficam 10 min na memória.
+  - os pluviômetros do CEMADEN a até 50 km, lidos da pasta que o ciclo da
+    chuva publica (`/var/cache/amaview-dados/dados/cemaden`); o cadastro e a
+    grade ficam 10 min na memória. Até 29/11/2026 vinham do Pages, parado
+    desde 08/11: os retratos desse intervalo têm a chuva de 08/11.
 
   Nada que a pessoa escreveu passa por aqui, e não há imagem: o fundo do mapa
   vem do Google, ao vivo, e não pode ser guardado.
@@ -1042,14 +1041,14 @@ sudo userdel amaview-area-queimada
 
 ## Segurança
 
-- O token fica em `/etc/amaview/token`, modo **600**, lido só pelo root.
-- Nunca entra em argumento de linha de comando: argumentos de processo são
-  visíveis para qualquer usuário da máquina.
-- A permissão do PAT é a mínima que funciona — *Actions: Read and write* num
-  repositório só. Esse token não lê código privado nem publica nada; ele só
-  aperta este botão.
-- Se vazar, revogue em <https://github.com/settings/tokens?type=beta>. O pior
-  que alguém faz com ele é disparar ciclos de dados públicos.
+- A chave de leitura do GitHub fica em `/etc/amaview/github-deploy`, modo
+  **600**, lida só pelo root, e é cadastrada no repositório **sem** permissão
+  de escrita: quem a roubar lê o código, mas não muda nada nem publica.
+- Se vazar: apague a deploy key em Settings → Deploy keys do AmaView-dados,
+  `sudo rm /etc/amaview/github-deploy*` e `amaview chave github` para outra.
+- As contas das fontes (`amaview chave …`) são pedidas sem eco e nunca entram
+  em argumento de linha de comando: argumentos de processo são visíveis para
+  qualquer usuário da máquina.
 
 ## Aeronaves (`aeronaves/`)
 
