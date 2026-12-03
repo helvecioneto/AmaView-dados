@@ -15,6 +15,10 @@ Legal e do modelo CAMS.
   API devolve as últimas 24 medições horárias; o espelho acumula até 48 h.
   `dtMedicao` vem no horário de Brasília (UTC−3), sem fuso: medido em
   23/09/2026 às 16:09 BRT, o horário mais novo do Brasil inteiro era 16:00.
+- **Rede FioAres** (Fiocruz/MMA, sem chave): as estações de referência de
+  MP2,5 da rede, com a concentração medida, o IQAr e a classificação dela e a
+  marca de validação. O MonitorAr só repassa o IQAr delas (e só das horas em
+  que a rede o calcula): a mesma estação sai pela FioAres, a fonte direta.
 - **CAMS global** (ECMWF/Copernicus), pelo Open-Meteo: MODELO, não medição.
   Uma grade de 0,8° cobrindo a Amazônia Legal (os centros caem sobre pontos da
   grade de 0,4° do próprio CAMS: cada valor é o de uma célula do modelo, sem
@@ -39,7 +43,8 @@ usuário: padronizar tirava a credibilidade). O valor publicado é o que a
 fonte publica ou mostra no mapa dela, na unidade dela, sem correção do
 AmaView: UFAC `pm2_5_corrected`; RedeAr média de A e B; PurpleAir
 `pm2.5_10minute` (a média de 10 min que o mapa dela usa para o AQI);
-AirGradient o `pm25` do mapa; OpenAQ o `value`; MonitorAr o IQAr. A escala
+AirGradient o `pm25` do mapa; OpenAQ o `value`; MonitorAr o IQAr; FioAres
+o IQAr e a concentração. A escala
 (faixas e cores) de cada rede é aplicada no navegador. Um mesmo sensor vindo
 de duas fontes vira um ponto só, com a série de UMA fonte (nunca misturada);
 o valor da outra vai junto, para a ficha.
@@ -54,6 +59,7 @@ Saída (abaixo de AR_RAIZ, servida pelo nginx em /ar/v1/):
 """
 import json
 import math
+import zlib
 import os
 import signal
 import sys
@@ -97,6 +103,10 @@ CONF_PADRAO = {
     "OPENAQ_INTERVALO_MIN": 60,
 }
 MONITORAR = "https://monitorar-backend.mma.gov.br/v1"
+# Rede FioAres (Fiocruz/MMA): estações automáticas de referência de MP2,5. O
+# MonitorAr repassa só o IQAr delas, e só das horas em que a FioAres o
+# calcula; a API da própria rede dá também a concentração medida.
+FIOARES = "https://api-fioares.icict.fiocruz.br"
 OPEN_METEO = "https://air-quality-api.open-meteo.com"
 
 JANELA_H = 48
@@ -108,6 +118,12 @@ CADASTRO_S = 6 * 3600
 # Média horária por município: a rede fecha a hora com 1–2 h de atraso.
 HISTORICO_S = 15 * 60
 MONITORAR_S = 15 * 60
+FIOARES_S = 15 * 60
+# Sem resposta da FioAres por mais que isto, as estações dela voltam a sair
+# pela cópia do MonitorAr.
+FIOARES_VALIDADE_S = 3 * 3600
+# A estação da FioAres e a do MonitorAr são a mesma até esta distância.
+MESMA_ESTACAO_M = 500
 # Metadados do CAMS no Open-Meteo: uma olhada por hora.
 META_S = 55 * 60
 # Mesmo sem rodada nova, rebaixar a grade depois disto (o `meta.json` pode falhar).
@@ -157,6 +173,8 @@ TOL_PADRAO_MIN = 30
 # faixa própria, para nunca colidirem com ele (os ids do mapa da AirGradient
 # passam de 100 milhões: faixa a partir de 3 bilhões).
 ID_BASE = {"redear": 900_000_000, "openaq": 920_000_000, "airgradient": 3_000_000_000}
+# Estação da FioAres que o MonitorAr não lista: id próprio (o da FioAres é texto).
+ID_BASE_FIOARES = 940_000_000
 # Prioridade quando o mesmo sensor vem de mais de uma fonte. Um aparelho
 # PurpleAir aparece como a PurpleAir o mostra (a origem do dado), antes da
 # RedeAr, que o repassa; os do Acre ficam com o valor oficial da rede dona
@@ -1257,10 +1275,26 @@ def atualizar_monitorar(estado: dict, agora: float) -> str | None:
     return f"{len(estacoes)} estações na Amazônia Legal, {vivas} com dado nas últimas 48 h"
 
 
-def publicar_monitorar(m: dict, agora: float) -> dict:
+def publicar_monitorar(m: dict, agora: float, fioares: dict | None = None) -> dict:
+    """
+    As estações oficiais. A da Rede FioAres sai pela própria FioAres (a fonte
+    direta; o MonitorAr só repassa o IQAr dela), com a concentração; sem
+    resposta da FioAres há mais de 3 h, volta a cópia do MonitorAr.
+    """
     h0, horas = grade_horaria(agora)
+    fio = {}
+    if fioares and agora - fioares.get("em", 0) <= FIOARES_VALIDADE_S:
+        fio = dict(fioares.get("estacoes", {}))
     lista = []
-    for e in sorted(m.get("estacoes", {}).values(), key=lambda e: (e.get("uf") or "", e.get("mun") or "", e.get("nome") or "")):
+    for e in m.get("estacoes", {}).values():
+        par = next(
+            (k for k, f in fio.items() if distancia_m(e["lon"], e["lat"], f["lon"], f["lat"]) <= MESMA_ESTACAO_M),
+            None,
+        )
+        if par is not None:
+            # O id do MonitorAr fica: links e fichas abertas continuam valendo.
+            lista.append(dict(publicar_fioares(fio.pop(par), h0, horas), id=e["id"]))
+            continue
         polu = []
         for nome, p in sorted(e["polu"].items()):
             pontos = [(int(t), v) for t, v in p["med"].items()]
@@ -1285,7 +1319,127 @@ def publicar_monitorar(m: dict, agora: float) -> dict:
                 "polu": polu,
             }
         )
+    # Estação da FioAres que o MonitorAr ainda não lista.
+    for k, f in fio.items():
+        lista.append(dict(publicar_fioares(f, h0, horas), id=ID_BASE_FIOARES + zlib.crc32(k.encode()) % 10_000_000))
+    lista.sort(key=lambda e: (e.get("uf") or "", e.get("mun") or "", e.get("nome") or ""))
     return {"h0": ms(h0), "horas": horas, "lista": lista}
+
+
+
+# ---------------------------------------------------------------------------
+# Rede FioAres (Fiocruz/MMA)
+
+# Como o MonitorAr escreve o nome do poluente (a FioAres usa a sigla simples).
+NOME_POLUENTE = {"MP2,5": "MP₂,₅", "MP10": "MP₁₀", "O3": "O₃", "NO2": "NO₂", "SO2": "SO₂", "CO": "CO"}
+# Classificação da FioAres (texto) → id do MonitorAr (1 Boa … 5 Péssima).
+CLASSE_FIOARES = {"boa": 1, "moderada": 2, "ruim": 3, "muito ruim": 4, "péssima": 5, "pessima": 5}
+
+
+def ler_estacao_fioares(e: dict, agora: float, anel, acumulado: dict | None) -> dict | None:
+    """
+    Uma estação de `/estacoes` da FioAres. Fica cada hora que a própria rede
+    não invalidou (`flag` "I" ou `dadoValidado` ≠ 1: o 99999 de aparelho fora,
+    o negativo) com a concentração, o IQAr e a classificação dela — o IQAr só
+    quando ela o calcula — e a marca de validação ("Pré-validado: DOCX_RANGE").
+    Horário de Brasília, sem fuso, como no MonitorAr.
+    """
+    try:
+        lat, lon = float(e.get("nuLatitude")), float(e.get("nuLongitude"))
+    except (TypeError, ValueError):
+        return None
+    ide = e.get("idEstacao")
+    if not isinstance(ide, str) or not ide or (anel is not None and not no_poligono(lon, lat, anel)):
+        return None
+    polu = {} if acumulado is None else {k: dict(v, med=dict(v["med"])) for k, v in acumulado.get("polu", {}).items()}
+    for m in e.get("medicoes") or []:
+        sigla = m.get("sigla")
+        if sigla not in NOME_POLUENTE:
+            continue  # temperatura, umidade, pressão
+        alvo = polu.setdefault(NOME_POLUENTE[sigla], {"desc": m.get("parametro"), "med": {}})
+        for d in m.get("dados") or []:
+            t = monitorar_para_s(d.get("data"))
+            v = num(d.get("valor"))
+            if t is None or v is None or t > agora + 3600 or d.get("flag") == "I" or d.get("dadoValidado") != 1:
+                continue
+            nota = d.get("flagDescricao")
+            alvo["med"][str(int(t))] = [
+                v,
+                num(d.get("iqar")),
+                CLASSE_FIOARES.get(str(d.get("classificacao") or "").strip().lower()),
+                # "Pré-validado" puro é o normal; só a marca com motivo vai adiante.
+                nota if isinstance(nota, str) and nota.strip() not in ("", "Pré-validado") else None,
+            ]
+    for alvo in polu.values():
+        alvo["med"] = {t: v for t, v in alvo["med"].items() if agora - int(t) <= JANELA_S + 3600}
+    ult = max((int(t) for a in polu.values() for t in a["med"]), default=None)
+    return {
+        "id": ide,
+        "nome": e.get("noEstacao"),
+        "mun": e.get("noMunicipio"),
+        "uf": e.get("sgUF"),
+        "lat": lat,
+        "lon": lon,
+        "orgao": e.get("fonteDados") or "FioAres",
+        "ult": ult,
+        "polu": polu,
+    }
+
+
+def atualizar_fioares(estado: dict, agora: float, anel) -> str | None:
+    f = estado.setdefault("fioares", {})
+    if agora - f.get("em", 0) < FIOARES_S and f.get("estacoes"):
+        return None
+    # Datas puras de Brasília: de dois dias atrás até hoje cobre as 48 h.
+    hoje = datetime.fromtimestamp(agora, BRT).date()
+    q = urllib.parse.urlencode({"dtInicio": (hoje - timedelta(days=2)).isoformat(), "dtFim": hoje.isoformat()})
+    cru = baixar_json(f"{FIOARES}/estacoes?{q}", timeout=60)
+    if not isinstance(cru, list):
+        raise RuntimeError("resposta sem a lista de estações")
+    anteriores = f.get("estacoes", {})
+    estacoes = {}
+    for e in cru:
+        lida = ler_estacao_fioares(e, agora, anel, anteriores.get(e.get("idEstacao"))) if isinstance(e, dict) else None
+        if lida:
+            estacoes[lida["id"]] = lida
+    f["estacoes"] = estacoes
+    f["em"] = agora
+    com_iqar = sum(1 for e in estacoes.values() for p in e["polu"].values() for v in p["med"].values() if v[1] is not None)
+    medidas = sum(len(p["med"]) for e in estacoes.values() for p in e["polu"].values())
+    return f"{len(estacoes)} estações na Amazônia Legal; {medidas} horas medidas, {com_iqar} com IQAr da rede"
+
+
+def publicar_fioares(e: dict, h0: float, horas: int) -> dict:
+    """A estação da FioAres no formato das estações publicadas, mais a concentração (`conc`) do MP2,5."""
+    polu = []
+    conc = None
+    atual = None
+    for nome, p in sorted(e["polu"].items()):
+        pontos = sorted((int(t), v) for t, v in p["med"].items())
+        grade = lambda k: serie_na_grade([(t, v[k]) for t, v in pontos], h0, 3600, horas, arredondar=False)  # noqa: E731
+        iqar = grade(1)
+        if any(v is not None for v in iqar):
+            val = serie_na_grade([(t, 1) for t, v in pontos if v[1] is not None], h0, 3600, horas, arredondar=False)
+            polu.append({"nome": nome, "desc": p.get("desc"), "iqar": iqar, "cl": grade(2), "val": val})
+        if nome == "MP₂,₅" and pontos:
+            conc = {"pol": nome, "v": grade(0), "fl": grade(3)}
+        for t, v in pontos:
+            if v[1] is not None and (atual is None or t > atual["t"] or (t == atual["t"] and v[1] > atual["iqar"])):
+                nome_cl = next((k for k, i in CLASSE_FIOARES.items() if i == v[2]), None)
+                atual = {"t": t, "iqar": v[1], "cl": v[2], "nomeCl": nome_cl.capitalize() if nome_cl else None, "pol": nome}
+    return {
+        "nome": e["nome"],
+        "mun": e["mun"],
+        "uf": e["uf"],
+        "lat": e["lat"],
+        "lon": e["lon"],
+        "orgao": e["orgao"],
+        "ult": ms(e["ult"]) if e.get("ult") else None,
+        "atual": None if not atual else dict(atual, t=ms(atual["t"])),
+        "polu": polu,
+        "fonte": "fioares",
+        "conc": conc,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1574,6 +1728,7 @@ def rodada(agora: float | None = None) -> dict:
     tentar("purpleair", lambda: atualizar_purpleair(estado, agora, anel, conf, fontes))
     tentar("openaq", lambda: atualizar_openaq(estado, agora, anel, conf, fontes))
     tentar("monitorar", lambda: atualizar_monitorar(estado, agora))
+    tentar("fioares", lambda: atualizar_fioares(estado, agora, anel))
     tentar("cams", lambda: atualizar_cams(estado, agora, anel), PRAZO_CAMS_S)
 
     sensores, municipios = publicar_ufac(estado.get("ufac", {}), agora)
@@ -1587,7 +1742,7 @@ def rodada(agora: float | None = None) -> dict:
         },
         agora,
     )
-    estacoes = publicar_monitorar(estado.get("monitorar", {}), agora)
+    estacoes = publicar_monitorar(estado.get("monitorar", {}), agora, estado.get("fioares"))
     tamanho = escrever_json(
         "pontos.json",
         {

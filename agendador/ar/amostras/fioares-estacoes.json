@@ -1,0 +1,157 @@
+[
+ {
+  "coIbge": 1501402,
+  "noMunicipio": "Belém",
+  "sgUF": "PA",
+  "idEstacao": "fioares-belem",
+  "noEstacao": "FIOTEC - Belem",
+  "statusEstacao": "Em operação",
+  "tipoEstacao": "Automática",
+  "classificacaoEstacao": "Urbana",
+  "categoriaEstacao": "Regulatória",
+  "nuLatitude": -1.408397,
+  "nuLongitude": -48.462754,
+  "fonteDados": "FioAres",
+  "medicoes": [
+   {
+    "parametro": "Material Particulado com diâmetro de até 2,5 μm",
+    "sigla": "MP2,5",
+    "dados": [
+     {
+      "data": "2026-12-03 10:00:00",
+      "valor": 7.21,
+      "iqar": 29,
+      "classificacao": "Boa",
+      "flag": "V",
+      "flagDescricao": "Pré-validado",
+      "dadoValidado": 1
+     },
+     {
+      "data": "2026-12-03 11:00:00",
+      "valor": 7.09,
+      "iqar": 29,
+      "classificacao": "Boa",
+      "flag": "V",
+      "flagDescricao": "Pré-validado",
+      "dadoValidado": 1
+     },
+     {
+      "data": "2026-12-01 19:00:00",
+      "valor": 99999,
+      "iqar": null,
+      "classificacao": null,
+      "flag": "I",
+      "flagDescricao": "Invalidado: SUSPECT_VALUE_99999; CURRENT_HOUR_INVALID",
+      "dadoValidado": 0
+     }
+    ]
+   },
+   {
+    "parametro": "Temperatura",
+    "sigla": "TEMP",
+    "dados": [
+     {
+      "data": "2026-12-03 10:00:00",
+      "valor": 30,
+      "iqar": null,
+      "classificacao": null,
+      "flag": "V",
+      "flagDescricao": "Pré-validado: NOT_APPLICABLE",
+      "dadoValidado": 1
+     },
+     {
+      "data": "2026-12-03 11:00:00",
+      "valor": 31.87,
+      "iqar": null,
+      "classificacao": null,
+      "flag": "V",
+      "flagDescricao": "Pré-validado: NOT_APPLICABLE",
+      "dadoValidado": 1
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "coIbge": 1506807,
+  "noMunicipio": "Santarém",
+  "sgUF": "PA",
+  "idEstacao": "fioares-santarem",
+  "noEstacao": "FIOTEC - Santarem",
+  "statusEstacao": "Em operação",
+  "tipoEstacao": "Automática",
+  "classificacaoEstacao": "Urbana",
+  "categoriaEstacao": "Regulatória",
+  "nuLatitude": -2.419813,
+  "nuLongitude": -54.739777,
+  "fonteDados": "FioAres",
+  "medicoes": [
+   {
+    "parametro": "Material Particulado com diâmetro de até 2,5 μm",
+    "sigla": "MP2,5",
+    "dados": [
+     {
+      "data": "2026-12-01 00:00:00",
+      "valor": 77.71,
+      "iqar": 134,
+      "classificacao": "Muito ruim",
+      "flag": "V",
+      "flagDescricao": "Pré-validado",
+      "dadoValidado": 1
+     },
+     {
+      "data": "2026-12-03 10:00:00",
+      "valor": 197.8,
+      "iqar": null,
+      "classificacao": null,
+      "flag": "V",
+      "flagDescricao": "Pré-validado: DOCX_RANGE",
+      "dadoValidado": 1
+     },
+     {
+      "data": "2026-12-03 11:00:00",
+      "valor": 198.41,
+      "iqar": null,
+      "classificacao": null,
+      "flag": "V",
+      "flagDescricao": "Pré-validado: DOCX_RANGE",
+      "dadoValidado": 1
+     }
+    ]
+   },
+   {
+    "parametro": "Temperatura",
+    "sigla": "TEMP",
+    "dados": [
+     {
+      "data": "2026-12-01 00:00:00",
+      "valor": 30.5,
+      "iqar": null,
+      "classificacao": null,
+      "flag": "V",
+      "flagDescricao": "Pré-validado: NOT_APPLICABLE",
+      "dadoValidado": 1
+     },
+     {
+      "data": "2026-12-03 10:00:00",
+      "valor": 30.88,
+      "iqar": null,
+      "classificacao": null,
+      "flag": "V",
+      "flagDescricao": "Pré-validado: NOT_APPLICABLE",
+      "dadoValidado": 1
+     },
+     {
+      "data": "2026-12-03 11:00:00",
+      "valor": 31.62,
+      "iqar": null,
+      "classificacao": null,
+      "flag": "V",
+      "flagDescricao": "Pré-validado: NOT_APPLICABLE",
+      "dadoValidado": 1
+     }
+    ]
+   }
+  ]
+ }
+]

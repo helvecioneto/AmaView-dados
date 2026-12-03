@@ -365,6 +365,16 @@ espelho só é mais robusto que vários servidores de terceiros.
   16:00). Em 23/09/2026, só 2 das 12 estações da região tinham dado recente
   (Gapara e UTE Interna, em São Luís); uma tem `dtUltimaAtualizacao` em 2066,
   tratada como sem data.
+- **Rede FioAres** (Fiocruz/MMA; `api-fioares.icict.fiocruz.br/estacoes`,
+  sem chave, sem CORS): as 5 estações automáticas de referência de MP2,5 da
+  rede (Rio Branco, Manaus, Porto Velho, Santarém, Belém), a cada 15 min, com
+  a **concentração medida**, o IQAr e a classificação que a rede calcula e a
+  marca de validação dela. O MonitorAr só repassa o IQAr dessas estações —
+  e só das horas em que a FioAres o calcula: em 01/12/2026 a de Santarém
+  passou a sair com "Pré-validado: DOCX_RANGE", sem IQAr, e sumiu do
+  MonitorAr medindo 198 µg/m³. A mesma estação nas duas fontes (até 500 m)
+  sai pela FioAres, com o id do MonitorAr; sem resposta dela por 3 h, volta a
+  cópia do MonitorAr. Ficam fora as horas que a rede invalidou (`flag` "I").
 - **CAMS global** (ECMWF/Copernicus) via [Open-Meteo](https://open-meteo.com/en/docs/air-quality-api):
   **modelo, não medição**. Grade de 0,8° sobre a Amazônia Legal (721
   células; os centros caem sobre a grade de 0,4° do CAMS, então cada valor é
@@ -389,7 +399,7 @@ Cada fonte roda isolada: se uma cai, as outras publicam, e `fontes` no
 | `ar/ar.py` | uma rodada: lê as fontes, junta, acumula e publica |
 | `ar/amazonia_legal.json` | contorno da Amazônia Legal (IBGE, simplificado a 0,1°) para a grade do modelo e o filtro dos sensores |
 | `ar/municipios_al.json` | malha municipal da Amazônia Legal (IBGE, simplificada a ~600 m): município e UF de cada sensor pela coordenada |
-| `ar/amostras/` | recortes de respostas reais (RedeAr, mapa da AirGradient, UFAC) para os testes |
+| `ar/amostras/` | recortes de respostas reais (RedeAr, mapa da AirGradient, UFAC, FioAres) para os testes |
 | `ar/amaview-ar.{service,timer}` | a cada 5 min; usuário `amaview-ar`, `/var/cache/amaview-ar`; só a biblioteca padrão do Python |
 | `ar/nginx-locais.conf` | `/ar/v1/`: CORS `*`, gzip, `max-age=60` |
 
@@ -406,10 +416,13 @@ URLs (em `https://147.15.84.134/ar/v1/`):
   `lic` (licença, AirGradient), `monitor` (OpenAQ: monitor de referência)), `municipios` (`h0`, `horas` 48, `serie`
   por município), `estacoes` (`h0`, `horas`, `lista` com `atual` e `polu`: por
   poluente, `iqar`, `cl` — id da classificação do MonitorAr — e `val`,
-  validado) e `fontes` (`em`, `erro` e, nas com chave, `nota`, `saldo`,
+  validado; nas da Rede FioAres, também `fonte` = `fioares` e `conc`
+  `{pol, v, fl}`: o MP2,5 medido em µg/m³ e a marca de validação com motivo,
+  por hora) e `fontes` (`em`, `erro` e, nas com chave, `nota`, `saldo`,
   `gastoRodada`, `gastoDia`, `intervaloMin`). Ids: PurpleAir = `sensor_index`;
   próprios da RedeAr 900.000.000 + id; OpenAQ 920.000.000 + id; AirGradient
-  (id do mapa) 3.000.000.000 + id. Tempos em epoch ms, UTC. Os campos novos são opcionais:
+  (id do mapa) 3.000.000.000 + id; estação da FioAres fora do MonitorAr
+  940.000.000 + crc32 do id dela. Tempos em epoch ms, UTC. Os campos novos são opcionais:
   o AmaView antigo lê o arquivo novo, e o novo lê o antigo.
 - `cams.json` (~170 KB, ~50 KB com gzip): `celulas` `[lon, lat]`, `passo`,
   `h0`, `horas` e `pm2_5` por célula.

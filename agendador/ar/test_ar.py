@@ -94,6 +94,8 @@ def falso_baixar_json(url, **_):
         return ULTIMAS
     if "/readings/history" in url:
         return HISTORICO
+    if "api-fioares" in url:
+        return []
     if url.endswith("/estacao/todas"):
         return TODAS
     if "/estacao/por-ids" in url:
@@ -584,7 +586,7 @@ class TestFontesNovas(unittest.TestCase):
             ar.rodada(AGORA2 + 300)
             n = len(self.api.pedidos)
             r = ar.rodada(AGORA2 + 600)
-            self.assertEqual((r["falhas"], r["tentadas"]), (0, 6))
+            self.assertEqual((r["falhas"], r["tentadas"]), (0, 7))
             self.assertFalse(any("redear" in u for u, _ in self.api.pedidos[n:]))
             # Passada a pausa, volta a ser tentada (e volta ao normal ao responder).
             n = len(self.api.pedidos)
@@ -747,6 +749,91 @@ class TestFontesNovas(unittest.TestCase):
         self.assertNotIn("airgradient", estado)
         ar.migrar_valores(estado)
         self.assertIn("meta", estado["purpleair"])
+
+
+
+# Recorte de `/estacoes` da FioAres de 03/12/2026 (Santarém sem IQAr desde 01/12:
+# "Pré-validado: DOCX_RANGE"; Belém com um 99999 invalidado pela rede).
+AGORA_FIO = datetime(2026, 12, 3, 15, 0, tzinfo=timezone.utc).timestamp()
+
+
+def estacao_santarem_monitorar():
+    """A cópia do MonitorAr: só o IQAr de 01/12 00:00 (Brasília), fora das 48 h."""
+    return {
+        "id": 178589,
+        "nome": "FIOTEC - Santarem",
+        "mun": "Santarém",
+        "uf": "PA",
+        "lat": -2.419813,
+        "lon": -54.739777,
+        "orgao": "FioAres",
+        "ult": AGORA_FIO - 2 * 3600,
+        "atual": None,
+        "polu": {"MP₂,₅": {"desc": "MP", "med": {str(int(AGORA_FIO - 4 * 3600)): [61.0, 2, True]}}},
+    }
+
+
+class TestFioAres(unittest.TestCase):
+    def setUp(self):
+        self.cru = amostra("fioares-estacoes.json")
+        self.anel = ar.carregar_anel()
+
+    def lidas(self):
+        return {e["idEstacao"]: ar.ler_estacao_fioares(e, AGORA_FIO, self.anel, None) for e in self.cru}
+
+    def test_le_o_que_a_rede_nao_invalidou(self):
+        lidas = self.lidas()
+        belem = lidas["fioares-belem"]
+        self.assertEqual(list(belem["polu"]), ["MP₂,₅"])  # temperatura fica de fora
+        med = belem["polu"]["MP₂,₅"]["med"]
+        # O 99999 que a própria FioAres invalidou some; 10:00 e 11:00 de Brasília ficam.
+        self.assertEqual(sorted(v[0] for v in med.values()), [7.09, 7.21])
+        self.assertEqual({tuple(v[1:]) for v in med.values()}, {(29.0, 1, None)})
+        stm = lidas["fioares-santarem"]["polu"]["MP₂,₅"]["med"]
+        t11 = str(int(datetime(2026, 12, 3, 14, tzinfo=timezone.utc).timestamp()))
+        # Sem IQAr da rede nessa hora, mas medida: a concentração e a marca dela ficam.
+        self.assertEqual(stm[t11], [198.41, None, None, "Pré-validado: DOCX_RANGE"])
+        self.assertEqual(lidas["fioares-santarem"]["ult"], int(t11))
+
+    def test_fioares_e_a_fonte_da_estacao_que_o_monitorar_repassa(self):
+        fio = {"em": AGORA_FIO, "estacoes": {k: v for k, v in self.lidas().items()}}
+        m = {"estacoes": {"178589": estacao_santarem_monitorar()}}
+        lista = ar.publicar_monitorar(m, AGORA_FIO, fio)["lista"]
+        stm = next(e for e in lista if e["nome"] == "FIOTEC - Santarem")
+        self.assertEqual(stm["id"], 178589)  # o id do MonitorAr fica
+        self.assertEqual(stm["fonte"], "fioares")
+        # 10:00 e 11:00 de Brasília = 13:00 e 14:00 UTC: horas 45 e 46 (a 47 é 15:00 UTC).
+        self.assertEqual(stm["conc"]["v"][-3:], [197.8, 198.41, None])
+        self.assertEqual(stm["conc"]["fl"][-3], "Pré-validado: DOCX_RANGE")
+        # O IQAr de 01/12 00:00 está fora das 48 h: nenhum poluente com índice na janela.
+        self.assertEqual(stm["polu"], [])
+        # Nem como "atual": o último IQAr da rede (01/12 00:00) é de mais de 48 h atrás.
+        self.assertIsNone(stm["atual"])
+        # Belém não está no MonitorAr deste teste: entra com id próprio, IQAr e classe da rede.
+        bel = next(e for e in lista if e["nome"] == "FIOTEC - Belem")
+        self.assertGreaterEqual(bel["id"], ar.ID_BASE_FIOARES)
+        pm = bel["polu"][0]
+        self.assertEqual((pm["nome"], pm["iqar"][-3:], pm["cl"][-3:], pm["val"][-3:]), ("MP₂,₅", [29.0, 29.0, None], [1, 1, None], [1, 1, None]))
+        self.assertEqual(bel["conc"]["fl"][-3:], [None, None, None])
+        self.assertEqual((bel["atual"]["iqar"], bel["atual"]["cl"], bel["atual"]["nomeCl"]), (29.0, 1, "Boa"))
+
+    def test_fioares_fora_do_ar_volta_a_copia_do_monitorar(self):
+        fio = {"em": AGORA_FIO - ar.FIOARES_VALIDADE_S - 60, "estacoes": self.lidas()}
+        m = {"estacoes": {"178589": estacao_santarem_monitorar()}}
+        lista = ar.publicar_monitorar(m, AGORA_FIO, fio)["lista"]
+        self.assertEqual(len(lista), 1)
+        self.assertNotIn("fonte", lista[0])
+        self.assertEqual(lista[0]["polu"][0]["iqar"][-5], 61.0)
+
+    def test_pede_os_ultimos_tres_dias_de_brasilia(self):
+        estado = {}
+        with mock.patch.object(ar, "baixar_json", return_value=self.cru) as baixar:
+            r = ar.atualizar_fioares(estado, AGORA_FIO, self.anel)
+            self.assertIsNone(ar.atualizar_fioares(estado, AGORA_FIO + 60, self.anel))  # 15 min entre pedidos
+        self.assertEqual(baixar.call_count, 1)
+        self.assertIn("dtInicio=2026-12-01&dtFim=2026-12-03", baixar.call_args.args[0])
+        self.assertEqual(sorted(estado["fioares"]["estacoes"]), ["fioares-belem", "fioares-santarem"])
+        self.assertIn("2 estações", r)
 
 
 if __name__ == "__main__":
