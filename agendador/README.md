@@ -699,6 +699,55 @@ exp, vel, rumo, hist`) e trajetórias `k: "t"`.
 
 Testes (sem o pyForTraCC): `python3 -m unittest discover -s agendador/rastreio-chuva`.
 
+## Rastreio do radar de Santarém (pyForTraCC sobre o SIPAM e a REDEMET)
+
+O pyForTraCC acompanha, de 10 em 10 min, as células de chuva do radar de
+Santarém: áreas com **20 dBZ ou mais** e, dentro delas, os núcleos de **35 e
+40 dBZ**, com a previsão de 10 a 60 min. Só no alcance do radar (239,48 km).
+
+- **Nada a baixar.** Lê as varreduras que o espelho dos radares já guarda
+  (`/var/cache/amaview-dados/dados/radar`, `sbsn` e `rdsn`) e roda com
+  `--network none`. Para cada horário de 10 min vale o SIPAM; sem ele, a
+  REDEMET (logo, se o SIPAM está parado há mais de 1 h; senão, após 30 min).
+- **Grade comum** de 0,01° (434 × 434) para as duas fontes; o filtro de ecos
+  fixos é o mesmo do site (`radar.py`, constantes em `constantes.json.gz`).
+  Classe do SIPAM que contém um limiar vale o limiar.
+- **Nada a construir.** Roda na imagem `pyfortracc_ir`, com a pasta montada só
+  para leitura; raiz só leitura, 1 núcleo, 2 GB. `correcoes.py` contorna, na
+  hora de rodar, um erro do `validation.py` do pyForTraCC com o pandas 3, sem
+  mexer na biblioteca.
+- **Só com varredura nova.** Timer a cada 5 min (`*:4/5`, um minuto depois do da chuva); o `ExecCondition`
+  (`rastreio.py precisa`, só biblioteca padrão) só sobe o container quando há
+  varredura mais nova que o último horário rastreado.
+- **Parâmetros**: limiares 20, 35 e 40 dBZ (`>=`), 3 pontos no mínimo, 5% de
+  sobreposição, 10 min entre quadros; correções de divisão, fusão e vizinhança.
+- **Previsão** (`previsao.py`): 6 passos de 10 min. Persistência pela média
+  dos vetores das 3 últimas imagens; a GRU (`modelos/gru.pt`, no repositório,
+  treinada no Mac em `~/AmaView-treino-radar`) só nas células de 20 dBZ das
+  varreduras do SIPAM (`REDE_NOS_LIMIARES`, `REDE_NAS_FONTES`), onde ganhou da
+  persistência no teste; na REDEMET ela não ganhou, e vale a persistência. A
+  máquina só carrega os pesos: o log diz `weights loaded`; `training on` não
+  pode aparecer (o `amaview situacao` avisa, e também quando a previsão está
+  sem a rede).
+- O estado em `/var/lib/amaview-rastreio-radar` não é cache: apagado, as
+  células recomeçam do 1.
+
+| Peça | Onde |
+|---|---|
+| `rastreio-radar/rastreio.py` | uma rodada no container (lê, rastreia, prevê, publica, indexa, apaga o velho); `precisa` decide se sobe |
+| `rastreio-radar/radar.py` | leitura dos PNGs do SIPAM e da REDEMET, filtro e grade comum |
+| `rastreio-radar/previsao.py` | persistência e GRU (só inferência) |
+| `rastreio-radar/amaview-rastreio-radar.{service,timer}` | `docker run --rm` como `amaview-rastreio-radar`, estado em `/var/lib/amaview-rastreio-radar`, saída em `/var/cache/amaview-rastreio-radar` |
+| `rastreio-radar/nginx-locais.conf` | `/rastreio-radar/`: arquivos imutáveis (`gzip_static`), índice `no-cache`, CORS |
+
+URL: `/rastreio-radar/v1/indice.json` (quadros `{c, f, v, n, km2, dbz, prev}`;
+`previsao: {metodo, rede_limiares, rede_fontes, janela, passos}`),
+`/rastreio-radar/v1/quadros/AAAAMMDDHHNN.geojson` (contornos `k: "c"` e
+trajetórias `k: "t"`) e `/rastreio-radar/v1/previsao/AAAAMMDDHHNN.geojson`
+(`k: "p"`, com `h` em min; `metodo` do arquivo diz se a rede entrou).
+
+Testes (sem o pyForTraCC): `python3 -m unittest discover -s agendador/rastreio-radar`.
+
 ## Cidades na previsão do rastreio
 
 Desde 05/12/2026 o `amaview-rastreio-cidades` cruza o horário mais novo com

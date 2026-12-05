@@ -110,6 +110,7 @@ instalar() {
   instalar_gsmap
   instalar_rastreio_chuva
   instalar_rastreio_cidades
+  instalar_rastreio_radar
   instalar_terreno
   instalar_raios
   instalar_retrato
@@ -146,6 +147,7 @@ gerar_site_blocos() {
   sudo install -m 644 "$DESTINO/agendador/gsmap/nginx-locais.conf" /etc/nginx/snippets/amaview-gsmap.conf
   sudo install -m 644 "$DESTINO/agendador/rastreio-chuva/nginx-locais.conf" /etc/nginx/snippets/amaview-rastreio-chuva.conf
   sudo install -m 644 "$DESTINO/agendador/rastreio-cidades/nginx-locais.conf" /etc/nginx/snippets/amaview-rastreio-cidades.conf
+  sudo install -m 644 "$DESTINO/agendador/rastreio-radar/nginx-locais.conf" /etc/nginx/snippets/amaview-rastreio-radar.conf
   sudo install -m 644 "$DESTINO/agendador/dados/nginx-locais.conf" /etc/nginx/snippets/amaview-dados.conf
   sudo install -m 644 "$DESTINO/agendador/focos/nginx-locais.conf" /etc/nginx/snippets/amaview-focos.conf
   sudo install -m 644 "$DESTINO/agendador/risco-fogo/nginx-locais.conf" /etc/nginx/snippets/amaview-risco-fogo.conf
@@ -1005,6 +1007,55 @@ PY
   echo "  em disco: $(sudo du -sh /var/cache/amaview-rastreio-chuva /var/lib/amaview-rastreio-chuva 2>/dev/null | cut -f1 | paste -sd+ | sed 's/+/ + /') (publicado + estado)"
 }
 
+# Rastreio do radar de Santarém (agendador/rastreio-radar): o pyForTraCC sobre
+# as varreduras de Santarém do espelho dos radares (SIPAM; REDEMET quando o SIPAM
+# não tem), na imagem pyfortracc_ir. A previsão usa os pesos da GRU treinados
+# fora (no Mac): o container só faz inferência.
+instalar_rastreio_radar() {
+  titulo "Rastreio do radar de Santarém (pyForTraCC sobre o SIPAM e a REDEMET)"
+  getent passwd amaview-rastreio-radar >/dev/null \
+    || sudo useradd --system --no-create-home --shell /usr/sbin/nologin amaview-rastreio-radar
+  # O estado do pyForTraCC (não é cache: sem ele as células recomeçam do 1) e a saída que o nginx lê.
+  sudo install -d -m 750 -o amaview-rastreio-radar -g amaview-rastreio-radar /var/lib/amaview-rastreio-radar
+  sudo install -d -m 755 -o amaview-rastreio-radar -g amaview-rastreio-radar /var/cache/amaview-rastreio-radar
+  sudo cp "$DESTINO/agendador/rastreio-radar/amaview-rastreio-radar.service" \
+    "$DESTINO/agendador/rastreio-radar/amaview-rastreio-radar.timer" /etc/systemd/system/
+  sudo systemctl daemon-reload
+  if ! sudo docker image inspect pyfortracc_ir:latest >/dev/null 2>&1; then
+    sudo systemctl disable --now amaview-rastreio-radar.timer >/dev/null 2>&1
+    amarelo "  sem a imagem pyfortracc_ir — rode antes: docker compose up -d --build (containers/pyfortracc_IR)"
+    return 0
+  fi
+  sudo systemctl enable amaview-rastreio-radar.timer >/dev/null 2>&1
+  sudo systemctl restart amaview-rastreio-radar.timer && verde "  amaview-rastreio-radar.timer ligado (a cada 5 min, só com varredura nova)"
+}
+
+situacao_rastreio_radar() {
+  titulo "Rastreio do radar de Santarém (pyForTraCC sobre o SIPAM e a REDEMET)"
+  systemctl is-active --quiet amaview-rastreio-radar.timer \
+    && verde "  timer ligado" || vermelho "  timer desligado — rode: amaview instalar"
+  python3 - <<'PY' 2>/dev/null || amarelo "  sem índice ainda em /var/cache/amaview-rastreio-radar"
+import json
+from datetime import datetime, timezone
+i = json.load(open("/var/cache/amaview-rastreio-radar/rastreio-radar/v1/indice.json"))
+q = i["quadros"]
+agora = datetime.now(timezone.utc)
+sip = sum(1 for x in q if x.get("f") == "s")
+print(f"  {len(q)} horários nas últimas 48 h (até 288): {sip} do SIPAM, {len(q) - sip} da REDEMET · previsão: {i['previsao']['metodo']}")
+if i["previsao"]["metodo"] == "persistencia":
+    print("  \033[33matenção: previsão sem a rede (modelos/gru.pt faltando ou com erro: veja o log)\033[0m")
+if q:
+    t = datetime.strptime(q[-1]["c"], "%Y%m%d%H%M").replace(tzinfo=timezone.utc)
+    print(f"  mais novo: {t:%d/%m %H:%M} UTC ({(agora - t).total_seconds() / 60:.0f} min atrás) · {q[-1]['n']} células de 20 dBZ, {q[-1]['km2']} km²")
+PY
+  # A rede só infere: "training on" no log seria o pyForTraCC treinando aqui, o que não pode.
+  if journalctl -u amaview-rastreio-radar -n 2000 --no-pager -o cat 2>/dev/null | grep -qi 'training on'; then
+    vermelho "  o log diz 'training on': a rede não pode treinar aqui"
+  fi
+  journalctl -u amaview-rastreio-radar -n 300 --no-pager -o cat 2>/dev/null | grep '^rodada:' | tail -1 | sed 's/^/  /'
+  echo "  em disco: $(sudo du -sh /var/cache/amaview-rastreio-radar /var/lib/amaview-rastreio-radar 2>/dev/null | cut -f1 | paste -sd+ | sed 's/+/ + /') (publicado + estado)"
+}
+
 # Cidades na previsão do rastreio de nuvens (agendador/rastreio-cidades): cruza
 # os contornos que o pyForTraCC publica (só leitura) com as sedes municipais.
 # Só biblioteca padrão; o timer olha a cada 2 min e só roda com horário novo.
@@ -1452,6 +1503,7 @@ situacao() {
   situacao_gsmap
   situacao_rastreio_chuva
   situacao_rastreio_cidades
+  situacao_rastreio_radar
   situacao_terreno
   situacao_raios
   situacao_retrato
@@ -1492,7 +1544,7 @@ case "${1:-status}" in
       sudo systemctl disable --now "$u.timer" 2>/dev/null
       sudo rm -f "/etc/systemd/system/$u.service" "/etc/systemd/system/$u.timer" "/etc/nginx/snippets/$u.conf"
     done
-    sudo systemctl disable --now amaview-blocos amaview-fumaca.timer amaview-ar.timer amaview-meteo.timer amaview-previsao.timer amaview-previsao-wn2.timer amaview-gsmap.timer amaview-rastreio-chuva.timer amaview-rastreio-cidades.timer amaview-terreno amaview-terreno-preparar amaview-certificado-ip.timer 2>/dev/null
+    sudo systemctl disable --now amaview-blocos amaview-fumaca.timer amaview-ar.timer amaview-meteo.timer amaview-previsao.timer amaview-previsao-wn2.timer amaview-gsmap.timer amaview-rastreio-chuva.timer amaview-rastreio-cidades.timer amaview-rastreio-radar.timer amaview-terreno amaview-terreno-preparar amaview-certificado-ip.timer 2>/dev/null
     sudo rm -f /etc/systemd/system/amaview-certificado-ip.service /etc/systemd/system/amaview-certificado-ip.timer
     sudo rm -f /etc/systemd/system/amaview-fumaca.service /etc/systemd/system/amaview-fumaca.timer
     sudo rm -f /etc/systemd/system/amaview-ar.service /etc/systemd/system/amaview-ar.timer
@@ -1501,6 +1553,7 @@ case "${1:-status}" in
     sudo rm -f /etc/systemd/system/amaview-gsmap.service /etc/systemd/system/amaview-gsmap.timer
     sudo rm -f /etc/systemd/system/amaview-rastreio-chuva.service /etc/systemd/system/amaview-rastreio-chuva.timer
     sudo rm -f /etc/systemd/system/amaview-rastreio-cidades.service /etc/systemd/system/amaview-rastreio-cidades.timer
+    sudo rm -f /etc/systemd/system/amaview-rastreio-radar.service /etc/systemd/system/amaview-rastreio-radar.timer /etc/nginx/snippets/amaview-rastreio-radar.conf
     sudo rm -f /etc/systemd/system/amaview-terreno.service /etc/systemd/system/amaview-terreno-preparar.service \
       /etc/nginx/snippets/amaview-terreno.conf /etc/nginx/conf.d/amaview-terreno.conf
     sudo rm -f /etc/systemd/system/amaview-blocos.service /etc/nginx/sites-enabled/amaview-blocos

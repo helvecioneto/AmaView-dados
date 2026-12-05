@@ -1,0 +1,14 @@
+[Unit]
+Description=Rastreio do radar de Santarém a cada 5 minutos (só roda com varredura nova)
+Documentation=https://github.com/helvecioneto/AmaView-dados/tree/main/agendador/rastreio-radar
+
+[Timer]
+# Três minutos depois do espelho dos radares (amaview-dados-radar, :01, :06…) e um
+# depois do rastreio da chuva (:03), para os dois containers não subirem juntos.
+OnCalendar=*:4/5
+Persistent=true
+AccuracySec=20s
+Unit=amaview-rastreio-radar.service
+
+[Install]
+WantedBy=timers.target
