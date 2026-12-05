@@ -12,7 +12,8 @@ painel "Rastreio e previsão" mostra, como a lista dos "Últimos focos".
   mesmo `sedes.geojson` do app) fica dentro de um contorno de sistema (primeiro
   limiar, 235 K): observado agora (`h = 0`) ou previsto (`h` = antecedência em
   minutos). `nuc` diz se, em algum desses momentos, o ponto também fica dentro
-  de um núcleo (segundo limiar, 210 K). Nada é recalculado: o contorno é o que o
+  de um núcleo (segundo limiar, 210 K); `nuc_prev`, o mesmo só nos previstos
+  (o site mostra a lista da previsão). Nada é recalculado: o contorno é o que o
   pyForTraCC publicou.
 - **Só biblioteca padrão.** Roda no Python da máquina, em menos de 1 s por
   horário; o timer olha a cada 2 min e `precisa` decide se há horário novo.
@@ -173,7 +174,7 @@ def cruzar(sedes, por_h):
     momentos = sorted(por_h)
     for s in sedes:
         x, y = s["lon"], s["lat"]
-        hs, primeiro, nuc = [], None, False
+        hs, primeiro, nuc, nuc_prev = [], None, False, False
         for h in momentos:
             sistemas, nucleos = por_h[h]
             achado = next((c for c in sistemas if c.contem(x, y)), None)
@@ -182,14 +183,15 @@ def cruzar(sedes, por_h):
             hs.append(h)
             if primeiro is None:
                 primeiro = achado.props
-            if not nuc and any(c.contem(x, y) for c in nucleos):
+            if (not nuc or (h > 0 and not nuc_prev)) and any(c.contem(x, y) for c in nucleos):
                 nuc = True
+                nuc_prev = nuc_prev or h > 0
         if not hs:
             continue
         cidade = {
             "cd": s["cd"], "nome": s["nome"], "uf": s["uf"],
             "lon": s["lon"], "lat": s["lat"],
-            "h": hs[0], "hs": hs, "nuc": nuc,
+            "h": hs[0], "hs": hs, "nuc": nuc, "nuc_prev": nuc_prev,
             "uid": primeiro.get("uid"),
             "tmin": primeiro.get("tmin"),
         }

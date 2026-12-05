@@ -61,6 +61,7 @@ class Cruzamento(unittest.TestCase):
         self.assertEqual([c["nome"] for c in d["cidades"]], ["Alfa", "Beta"])
         alfa, beta = d["cidades"]
         self.assertEqual((alfa["h"], alfa["hs"], alfa["nuc"], alfa["uid"]), (0, [0, 30], True, 7))
+        self.assertFalse(alfa["nuc_prev"], "o núcleo sobre Alfa é só o observado")
         self.assertEqual((beta["h"], beta["hs"], beta["nuc"], beta["uid"]), (30, [30, 60], False, 7))
         self.assertTrue(beta["cap"])
         self.assertNotIn("cap", alfa)
