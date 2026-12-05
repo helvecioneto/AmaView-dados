@@ -699,6 +699,34 @@ exp, vel, rumo, hist`) e trajetórias `k: "t"`.
 
 Testes (sem o pyForTraCC): `python3 -m unittest discover -s agendador/rastreio-chuva`.
 
+## Cidades na previsão do rastreio
+
+Desde 05/12/2026 o `amaview-rastreio-cidades` cruza o horário mais novo com
+previsão do rastreio de nuvens (`/var/cache/amaview-fortracc/fortracc/v3`, só
+leitura: o pyForTraCC não é tocado) com as 773 sedes municipais da Amazônia
+Legal (`rastreio-cidades/sedes.geojson`, cópia do `public/data/sedes.geojson`
+do app). Uma cidade entra quando a sede fica dentro de um contorno de sistema
+(primeiro limiar, 235 K), observado (`h = 0`) ou previsto (`h` em minutos).
+É a lista do painel "Rastreio e previsão" do site.
+
+- Só biblioteca padrão, no Python da máquina, sem rede (`PrivateNetwork`):
+  ~0,2 s e ~4 KB por horário.
+- O timer olha a cada 2 min; `cidades.py precisa` (ExecCondition) só deixa
+  rodar com horário novo.
+
+| Peça | Onde |
+|---|---|
+| `rastreio-cidades/cidades.py` | uma rodada (cruza, publica, apaga o que passou de 48 h); `precisa` decide se roda |
+| `rastreio-cidades/amaview-rastreio-cidades.{service,timer}` | a cada 2 min, como `amaview-rastreio-cidades`, saída em `/var/cache/amaview-rastreio-cidades` |
+| `rastreio-cidades/nginx-locais.conf` | `/rastreio-cidades/`: listas por horário imutáveis, `ultima.json` `no-cache`, CORS |
+
+URL: `/rastreio-cidades/v1/ultima.json` e `/rastreio-cidades/v1/AAAADDDHHMM.json`
+(o carimbo do quadro do rastreio): `{c, t, metodo, limiares_K, antecedencias, n,
+cidades: [{cd, nome, uf, lon, lat, h, hs, nuc, uid, tmin, pop?, cap?}]}`, em
+ordem de chegada (`h`) e, na mesma hora, da maior para a menor.
+
+Testes: `python3 -m unittest discover -s agendador/rastreio-cidades`.
+
 ## Terreno do foco (MapBiomas e CAR)
 
 O que havia em volta de um foco de queimada nos últimos 41 anos e de quem é a

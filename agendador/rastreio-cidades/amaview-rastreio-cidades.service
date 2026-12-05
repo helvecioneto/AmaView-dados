@@ -1,0 +1,22 @@
+[Unit]
+Description=Cidades na previsão do rastreio de nuvens do AmaView (sedes sob os contornos do pyForTraCC)
+Documentation=https://github.com/helvecioneto/AmaView-dados/tree/main/agendador/rastreio-cidades
+
+[Service]
+Type=oneshot
+User=amaview-rastreio-cidades
+Group=amaview-rastreio-cidades
+Environment=CIDADES_FORTRACC=/var/cache/amaview-fortracc/fortracc/v3
+Environment=CIDADES_PUBLICA=/var/cache/amaview-rastreio-cidades
+# Só roda com horário novo do rastreio (lê dois arquivos, ~10 ms).
+ExecCondition=/usr/bin/python3 /opt/amaview/agendador/rastreio-cidades/cidades.py precisa
+# Só biblioteca padrão, < 1 s por horário. Lê o rastreio (só leitura) e escreve só na própria pasta.
+ExecStart=/usr/bin/python3 /opt/amaview/agendador/rastreio-cidades/cidades.py
+ProtectSystem=strict
+ReadWritePaths=/var/cache/amaview-rastreio-cidades
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+NoNewPrivileges=true
+TimeoutStartSec=2min
+Nice=10

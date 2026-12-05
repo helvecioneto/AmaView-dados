@@ -2,8 +2,8 @@
 #
 # Painel do agendador do AmaView numa linha só.
 #
-#   amaview              situação (timers, últimas execuções, frescor do dado, blocos, fumaça, ar, estações, rastreio, previsão, GSMaP, rastreio da chuva, terreno, raios, retrato, risco de fogo, medições, SWOT, aeronaves, vento)
-#   amaview instalar     clona/atualiza, instala as unidades e liga os timers, os blocos, a fumaça, o ar, as estações, a previsão, o GSMaP e o rastreio da chuva, o terreno, os raios, o retrato da denúncia, o risco de fogo, as medições do GOES-19, o SWOT, as aeronaves e o vento
+#   amaview              situação (timers, últimas execuções, frescor do dado, blocos, fumaça, ar, estações, rastreio, previsão, GSMaP, rastreio da chuva, cidades na previsão, terreno, raios, retrato, risco de fogo, medições, SWOT, aeronaves, vento)
+#   amaview instalar     clona/atualiza, instala as unidades e liga os timers, os blocos, a fumaça, o ar, as estações, a previsão, o GSMaP, o rastreio da chuva e as cidades na previsão, o terreno, os raios, o retrato da denúncia, o risco de fogo, as medições do GOES-19, o SWOT, as aeronaves e o vento
 #   amaview certificado  HTTPS dos blocos (Let's Encrypt; uma vez, renova sozinho)
 #   amaview renovar-ip   emite/renova o certificado do IP (o timer chama; manual também serve)
 #   amaview chave F      grava a chave da qualidade do ar (F = purpleair | openaq; sem eco; testa antes)
@@ -109,6 +109,7 @@ instalar() {
   instalar_previsao
   instalar_gsmap
   instalar_rastreio_chuva
+  instalar_rastreio_cidades
   instalar_terreno
   instalar_raios
   instalar_retrato
@@ -144,6 +145,7 @@ gerar_site_blocos() {
   sudo install -m 644 "$DESTINO/agendador/previsao/nginx-locais.conf" /etc/nginx/snippets/amaview-previsao.conf
   sudo install -m 644 "$DESTINO/agendador/gsmap/nginx-locais.conf" /etc/nginx/snippets/amaview-gsmap.conf
   sudo install -m 644 "$DESTINO/agendador/rastreio-chuva/nginx-locais.conf" /etc/nginx/snippets/amaview-rastreio-chuva.conf
+  sudo install -m 644 "$DESTINO/agendador/rastreio-cidades/nginx-locais.conf" /etc/nginx/snippets/amaview-rastreio-cidades.conf
   sudo install -m 644 "$DESTINO/agendador/dados/nginx-locais.conf" /etc/nginx/snippets/amaview-dados.conf
   sudo install -m 644 "$DESTINO/agendador/focos/nginx-locais.conf" /etc/nginx/snippets/amaview-focos.conf
   sudo install -m 644 "$DESTINO/agendador/risco-fogo/nginx-locais.conf" /etc/nginx/snippets/amaview-risco-fogo.conf
@@ -1003,6 +1005,36 @@ PY
   echo "  em disco: $(sudo du -sh /var/cache/amaview-rastreio-chuva /var/lib/amaview-rastreio-chuva 2>/dev/null | cut -f1 | paste -sd+ | sed 's/+/ + /') (publicado + estado)"
 }
 
+# Cidades na previsão do rastreio de nuvens (agendador/rastreio-cidades): cruza
+# os contornos que o pyForTraCC publica (só leitura) com as sedes municipais.
+# Só biblioteca padrão; o timer olha a cada 2 min e só roda com horário novo.
+instalar_rastreio_cidades() {
+  titulo "Cidades na previsão do rastreio"
+  getent passwd amaview-rastreio-cidades >/dev/null \
+    || sudo useradd --system --no-create-home --shell /usr/sbin/nologin amaview-rastreio-cidades
+  sudo install -d -m 755 -o amaview-rastreio-cidades -g amaview-rastreio-cidades /var/cache/amaview-rastreio-cidades
+  sudo cp "$DESTINO/agendador/rastreio-cidades/amaview-rastreio-cidades.service" \
+    "$DESTINO/agendador/rastreio-cidades/amaview-rastreio-cidades.timer" /etc/systemd/system/
+  sudo systemctl daemon-reload
+  sudo systemctl enable amaview-rastreio-cidades.timer >/dev/null 2>&1
+  sudo systemctl restart amaview-rastreio-cidades.timer && verde "  amaview-rastreio-cidades.timer ligado (a cada 2 min, só com horário novo)"
+}
+
+situacao_rastreio_cidades() {
+  titulo "Cidades na previsão do rastreio (/rastreio-cidades/)"
+  systemctl is-active --quiet amaview-rastreio-cidades.timer \
+    && verde "  timer ligado" || vermelho "  timer desligado — rode: amaview instalar"
+  python3 - <<'PY2' 2>/dev/null || amarelo "  sem lista ainda em /var/cache/amaview-rastreio-cidades"
+import json
+from datetime import datetime, timezone
+d = json.load(open("/var/cache/amaview-rastreio-cidades/rastreio-cidades/v1/ultima.json"))
+t = datetime.strptime(d["t"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+agora = sum(1 for c in d["cidades"] if c["h"] == 0)
+print(f"  horário {t:%d/%m %H:%M} UTC ({(datetime.now(timezone.utc) - t).total_seconds() / 60:.0f} min atrás) · {d['n']} cidades, {agora} sob um sistema agora")
+PY2
+  journalctl -u amaview-rastreio-cidades -n 50 --no-pager -o cat 2>/dev/null | grep '^rodada:' | tail -1 | sed 's/^/  /'
+}
+
 # Uso do solo (MapBiomas) e CAR no clique do foco: um serviço que responde por
 # ponto (amaview-terreno) e os recortes anuais do MapBiomas, baixados uma vez
 # por coleção pelo amaview-terreno-preparar (~2 h na primeira vez, em segundo
@@ -1419,6 +1451,7 @@ situacao() {
   situacao_previsao
   situacao_gsmap
   situacao_rastreio_chuva
+  situacao_rastreio_cidades
   situacao_terreno
   situacao_raios
   situacao_retrato
@@ -1459,7 +1492,7 @@ case "${1:-status}" in
       sudo systemctl disable --now "$u.timer" 2>/dev/null
       sudo rm -f "/etc/systemd/system/$u.service" "/etc/systemd/system/$u.timer" "/etc/nginx/snippets/$u.conf"
     done
-    sudo systemctl disable --now amaview-blocos amaview-fumaca.timer amaview-ar.timer amaview-meteo.timer amaview-previsao.timer amaview-previsao-wn2.timer amaview-gsmap.timer amaview-rastreio-chuva.timer amaview-terreno amaview-terreno-preparar amaview-certificado-ip.timer 2>/dev/null
+    sudo systemctl disable --now amaview-blocos amaview-fumaca.timer amaview-ar.timer amaview-meteo.timer amaview-previsao.timer amaview-previsao-wn2.timer amaview-gsmap.timer amaview-rastreio-chuva.timer amaview-rastreio-cidades.timer amaview-terreno amaview-terreno-preparar amaview-certificado-ip.timer 2>/dev/null
     sudo rm -f /etc/systemd/system/amaview-certificado-ip.service /etc/systemd/system/amaview-certificado-ip.timer
     sudo rm -f /etc/systemd/system/amaview-fumaca.service /etc/systemd/system/amaview-fumaca.timer
     sudo rm -f /etc/systemd/system/amaview-ar.service /etc/systemd/system/amaview-ar.timer
@@ -1467,6 +1500,7 @@ case "${1:-status}" in
     sudo rm -f /etc/systemd/system/amaview-previsao.service /etc/systemd/system/amaview-previsao.timer /etc/systemd/system/amaview-previsao-wn2.service /etc/systemd/system/amaview-previsao-wn2.timer
     sudo rm -f /etc/systemd/system/amaview-gsmap.service /etc/systemd/system/amaview-gsmap.timer
     sudo rm -f /etc/systemd/system/amaview-rastreio-chuva.service /etc/systemd/system/amaview-rastreio-chuva.timer
+    sudo rm -f /etc/systemd/system/amaview-rastreio-cidades.service /etc/systemd/system/amaview-rastreio-cidades.timer
     sudo rm -f /etc/systemd/system/amaview-terreno.service /etc/systemd/system/amaview-terreno-preparar.service \
       /etc/nginx/snippets/amaview-terreno.conf /etc/nginx/conf.d/amaview-terreno.conf
     sudo rm -f /etc/systemd/system/amaview-blocos.service /etc/nginx/sites-enabled/amaview-blocos

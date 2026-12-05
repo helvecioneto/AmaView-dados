@@ -1,0 +1,13 @@
+[Unit]
+Description=Cidades na previsão do rastreio de nuvens a cada 2 minutos (só roda com horário novo)
+Documentation=https://github.com/helvecioneto/AmaView-dados/tree/main/agendador/rastreio-cidades
+
+[Timer]
+# O rastreio publica um horário a cada 10 min; olhar a cada 2 min põe a lista no ar logo depois.
+OnCalendar=*:0/2
+Persistent=true
+AccuracySec=10s
+Unit=amaview-rastreio-cidades.service
+
+[Install]
+WantedBy=timers.target
