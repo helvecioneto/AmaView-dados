@@ -281,6 +281,21 @@ class Rodada(unittest.TestCase):
         self.assertGreater(r["falhas"], 0)
         self.assertTrue(os.path.exists(os.path.join(meteo.PASTA, "serie.json")))
 
+    def test_wis2_fora_do_ar_nao_segura_o_metar(self):
+        """07/12/2026: o nó do INMET caiu e a rodada morria no tempo limite sem gravar os METAR."""
+
+        def wis2_fora(url, **kw):
+            if "wis2bra" in url:
+                raise meteo.urllib.error.URLError("timed out")
+            return self.falso(url, **kw)
+
+        with mock.patch.object(meteo, "baixar", side_effect=wis2_fora), mock.patch.object(meteo, "carregar_aneis", return_value=ANEIS):
+            r = meteo.rodada(AGORA)
+        self.assertEqual(len([u for u in self.pedidos if "wis2bra" in u]), 0)  # wis2_fora não chama self.falso
+        self.assertEqual((r["falhas"], r["metar"]), (1, 1))  # uma hora tentada, depois desiste
+        est = meteo.ler_json(os.path.join(meteo.PASTA, "estacoes.json"), None)
+        self.assertEqual({e["c"] for e in est["estacoes"]}, {"SBMN"})
+
 
 if __name__ == "__main__":
     unittest.main()

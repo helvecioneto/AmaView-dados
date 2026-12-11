@@ -201,7 +201,7 @@ def url_wis2(hora: datetime, limite: int, propriedades: str) -> str:
 
 
 def contar_hora(hora: datetime) -> int:
-    d = json.loads(baixar(url_wis2(hora, 1, "name")))
+    d = json.loads(baixar(url_wis2(hora, 1, "name"), tentativas=2, timeout=30))
     return int(d.get("numberMatched") or 0)
 
 
@@ -273,7 +273,7 @@ def ler_hora(cru: dict, hora: datetime, aneis) -> tuple[dict, dict]:
 
 
 def baixar_hora(hora: datetime, aneis) -> tuple[dict, dict, int]:
-    cru = json.loads(baixar(url_wis2(hora, 20000, "name,value,reportTime,phenomenonTime,wigos_station_identifier"), timeout=120))
+    cru = json.loads(baixar(url_wis2(hora, 20000, "name,value,reportTime,phenomenonTime,wigos_station_identifier"), tentativas=2, timeout=120))
     obs, pos = ler_hora(cru, hora, aneis)
     return obs, pos, int(cru.get("numberMatched") or len(cru.get("features", [])))
 
@@ -702,10 +702,15 @@ def rodada(agora: datetime | None = None) -> dict:
             posicoes.update(pos)
             horas_estado[nome] = {"n": total, "conferida": time.time(), "estacoes": len(obs)}
             print(f"INMET {h:%d/%m %H}h: {len(obs)} estações ({total} observações no bbox)")
-        except Exception as e:  # noqa: BLE001 — uma hora falhando não para as outras
+        except Exception as e:  # noqa: BLE001
             falhas += 1
             horas_estado[nome] = {**st, "falhou": time.time()}
             print(f"INMET {h:%d/%m %H}h: falhou — {e}", file=sys.stderr)
+            # O nó do WIS2 não responde: insistir hora a hora (3 tentativas de 1–2 min
+            # cada) passava dos 10 min do systemd, que matava a rodada antes de gravar,
+            # e os METAR, que estavam no ar, ficaram 4 dias parados (07–11/12/2026).
+            # Desiste do INMET nesta rodada e publica o que tem.
+            break
 
     horas = {}
     for nome in sorted(vivas):
