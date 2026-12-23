@@ -862,6 +862,8 @@ for nome, m in i["modelos"].items():
         txt = "nenhuma rodada ainda"
     if m.get("fila"):
         txt += f" · {m['fila']} na fila do ADS"
+    if m.get("parado"):
+        txt = f"\033[31m{txt} · {m['parado']}\033[0m"
     if m.get("erro"):
         txt += f" · erro: {m['erro'][:120]}"
     print(f"  {nome:5} {txt}")

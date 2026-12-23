@@ -532,8 +532,12 @@ de fumaça do **CAMS** (Copernicus) para o modo "Próximos dias" do AmaView.
   instante. Rodada medida: 28 MB em 2,4 min.
 - **ICON** (DWD, CC BY 4.0, "Fonte: Deutscher Wetterdienst"; 4/11/2026):
   rodadas de 00 e 12 UTC, ~13 km em grade icosaédrica, 61 passos (de 3 em 3 h
-  até +180 h). Um arquivo global por variável e passo (bz2), 4 downloads
-  simultâneos; publicado em **0,125°** (224 × 272, blocos de 16), cada ponto
+  até +180 h). Um arquivo global por variável e passo (GRIB em CCSDS; ~1,6 GB
+  por rodada, só na memória), 4 downloads simultâneos, em
+  `opendata.dwd.de/weather/nwp/v1/m/icon/p/<VAR>/r/<rodada>/s/PT<hhh>H00M.grib2`
+  (o endereço antigo, `nwp/icon/grib`, parou na rodada de 3/12/2026 00 UTC; a grade e as
+  unidades são as mesmas, e a rajada passou a ser a máxima de 1 h em todos os
+  passos); publicado em **0,125°** (224 × 272, blocos de 16), cada ponto
   com a célula mais próxima — a correspondência sai do CLAT/CLON e fica em
   `/var/cache/amaview-previsao/icon-grade.npz` (refeita se a grade mudar).
   O último da execução (IFS → AIFS → GFS → CAMS → ICON).
@@ -542,6 +546,10 @@ de fumaça do **CAMS** (Copernicus) para o modo "Próximos dias" do AmaView.
   nova ainda não está no ADS (HTTP 400), pede a anterior. **Aerossol de
   queimadas** = AOD da matéria orgânica + carbono negro a 550 nm, conferido
   contra o gráfico `composition_bbaod550` do ECMWF.
+- **Modelo parado**: sem rodada nova há mais de 36 h, o log diz `PARADO: sem
+  rodada nova há …` no lugar de "em dia", o campo `parado` do `indice.json`
+  traz o mesmo texto e o `amaview` o mostra em vermelho. Um 404 quer dizer
+  "ainda não publicada" ou "o endereço mudou": só a idade separa os dois.
 - O GRIB é lido pela `libeccodes0` (apt) por ctypes: os campos do IFS vêm em
   compressão CCSDS.
 - Chave do ADS em `/etc/amaview/ads-key` (formato do `cdsapi`; `root:amaview-previsao`
@@ -558,7 +566,7 @@ URLs (em `https://147.15.84.134/previsao/v1/`):
 - `indice.json`: `{"versao", "gerado", "semDado", "modelos": {"ifs"|"aifs"|"gfs"|"icon"|"cams":
   {"fonte", "rodadas", "passos", "grade": {"lat0", "lon0", "passo", "ni",
   "nj", "bloco"}, "vars": {nome: {"u", "off", "esc", "desc"}}, "faixas",
-  "erro", "fila"}}}`.
+  "erro", "parado", "fila"}}}`.
 - `<modelo>/<AAAAMMDDHH>/mapa/<var>/<hhh>.bin`: a grade de um passo, uint16
   little-endian, valor = `off + esc × q`, 65535 = sem dado; linha i →
   lat0 − i·passo, coluna j → lon0 + j·passo (o centro do ponto).

@@ -22,7 +22,9 @@ Amazônia Legal.
   instante.
 - **ICON** (DWD, CC BY 4.0, "Fonte: Deutscher Wetterdienst"): rodadas de 00 e
   12 UTC, ~13 km em grade icosaédrica, passos de 3 h até +180 h. Um arquivo
-  global por variável e passo (bz2, 2–4 MB): ~1,4 GB por rodada. Cada ponto
+  global por variável e passo (GRIB em CCSDS, 2–4 MB): ~1,6 GB por rodada,
+  nada disso no disco. Endereço novo desde 12/2026 (`nwp/v1/m/icon`; o antigo,
+  `nwp/icon/grib`, em bz2, parou na rodada de 3/12/2026 00 UTC). Cada ponto
   da grade publicada (0,125°) recebe a célula do ICON mais próxima; a
   correspondência sai das coordenadas das células (CLAT/CLON) e fica guardada
   em `icon-grade.npz`. É o último da execução (o mais demorado).
@@ -55,7 +57,6 @@ têm os mesmos blocos (2° = 8 pontos do IFS = 5 do CAMS).
   previsao.py icon AAAAMMDDHH força uma rodada do ICON (teste)
   previsao.py cams AAAAMMDDHH força o pedido do CAMS (teste; espera o ADS)
 """
-import bz2
 import ctypes
 import ctypes.util
 import json
@@ -88,6 +89,11 @@ SEM_DADO = 65535
 RODADAS_GUARDADAS = 3
 # Rodada que falhou: tentar de novo só depois disto.
 ESPERA_FALHA_S = 1800
+# Sem rodada nova há mais que isto (contado do horário da última), o modelo está PARADO: o log e o
+# índice acusam, em vez de "em dia". As rodadas são de 12 em 12 h e saem até ~10 h depois; 36 h já é
+# uma rodada inteira perdida. (O ICON ficou 19 dias "em dia" em 12/2026: o endereço mudou, e um 404
+# é também a resposta de "ainda não publicada".)
+PARADO_H = 36
 
 IFS_URL = "https://data.ecmwf.int/forecasts"
 IFS_PASSOS = list(range(0, 145, 3)) + list(range(150, 361, 6))
@@ -97,7 +103,7 @@ GFS_FILTRO = "https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_0p25.pl"
 GFS_AWS = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
 # Pausa entre pedidos ao NOMADS (ele bloqueia quem passa de ~120 por minuto).
 GFS_PAUSA_S = 0.5
-ICON_URL = "https://opendata.dwd.de/weather/nwp/icon/grib"
+ICON_URL = "https://opendata.dwd.de/weather/nwp/v1/m/icon/p"
 ICON_PASSOS = list(range(0, 181, 3))
 # Variável do DWD → shortName do ECMWF (o nome que o resto do código usa).
 ICON_VARS = {"t_2m": "2t", "td_2m": "2d", "tot_prec": "tp", "u_10m": "10u", "v_10m": "10v", "vmax_10m": "10fg", "clct": "tcc"}
@@ -139,8 +145,9 @@ VARS = {
 VARS["aifs"] = {k: v for k, v in VARS["ifs"].items() if k != "rajada"}
 # GFS: as do IFS; a rajada é a do instante (o GFS não publica a máxima do intervalo).
 VARS["gfs"] = {**VARS["ifs"], "rajada": ("m/s", 0.0, 0.01, "rajada a 10 m no instante do passo")}
-# ICON: as do IFS; a rajada é a máxima da última saída do modelo (1 h até +78 h, 3 h depois).
-VARS["icon"] = {**VARS["ifs"], "rajada": ("m/s", 0.0, 0.01, "rajada máxima a 10 m na última hora (até +78 h) ou nas últimas 3 h (depois)")}
+# ICON: as do IFS; a rajada é a máxima da última hora em todos os passos (conferido no GRIB em
+# 22/12/2026: `VMAX_10M` de 1 h até +180 h; no endereço antigo era de 3 h depois de +78 h).
+VARS["icon"] = {**VARS["ifs"], "rajada": ("m/s", 0.0, 0.01, "rajada máxima a 10 m na última hora")}
 # O ICON é publicado em 0,125° (o modelo tem ~13 km): 0,25° jogaria fora a resolução que é a razão de tê-lo.
 PASSO_GRADE = {"ifs": 0.25, "aifs": 0.25, "gfs": 0.25, "icon": 0.125, "cams": 0.4}
 # Campos do IFS que são baixados (shortName do ECMWF).
@@ -667,7 +674,8 @@ ICON_GRADE = os.path.join(RAIZ, "icon-grade.npz")
 
 
 def icon_url(t: datetime, var: str, passo: int) -> str:
-    return f"{ICON_URL}/{t:%H}/{var}/icon_global_icosahedral_single-level_{t:%Y%m%d%H}_{passo:03d}_{var.upper()}.grib2.bz2"
+    """`…/T_2M/r/2026-12-22T12%3A00/s/PT003H00M.grib2` (os `:` do horário vão escapados)."""
+    return f"{ICON_URL}/{var.upper()}/r/{t:%Y-%m-%dT%H}%3A00/s/PT{passo:03d}H00M.grib2"
 
 
 def icon_pronta(t: datetime) -> bool:
@@ -718,9 +726,8 @@ def icon_indices(t: datetime, ec: "Eccodes", ncelulas: int):
         pass
     coords = {}
     for v in ("clat", "clon"):
-        url = f"{ICON_URL}/{t:%H}/{v}/icon_global_icosahedral_time-invariant_{t:%Y%m%d%H}_{v.upper()}.grib2.bz2"
-        c = ler_bruto(ec, bz2.decompress(baixar(url)))
-        coords[v] = c["valores"]
+        # As coordenadas das células são publicadas como um campo qualquer, só no passo 0.
+        coords[v] = ler_bruto(ec, baixar(icon_url(t, v, 0)))["valores"]
     if coords["clat"].size != ncelulas:
         raise ValueError(f"CLAT com {coords['clat'].size} células, os campos com {ncelulas}")
     clon = (coords["clon"] + 180.0) % 360.0 - 180.0
@@ -750,7 +757,7 @@ def icon_rodada(t: datetime, ec: "Eccodes") -> tuple[list[int], dict]:
             lote = pedidos[k : k + 4 * ICON_PARALELO]
             for (s, v), dado in zip(lote, pool.map(lambda sv: baixar(icon_url(t, sv[1], sv[0])), lote)):
                 baixados += len(dado)
-                c = ler_bruto(ec, bz2.decompress(dado))
+                c = ler_bruto(ec, dado)
                 if idx is None:
                     idx = icon_indices(t, ec, c["valores"].size)
                 nome = ICON_VARS[v]
@@ -917,6 +924,18 @@ def ifs_andar(estado: dict, agora: datetime, ec: Eccodes, forcar: str | None = N
 # Índice
 
 
+def parado(estado: dict, agora: datetime) -> str | None:
+    """O aviso de um modelo sem rodada nova há mais de `PARADO_H` (None = no ritmo, ou ainda sem nenhuma)."""
+    feitas = estado.get("feitas", [])
+    if not feitas:
+        return None
+    horas = (agora - instante_rodada(max(feitas))).total_seconds() / 3600
+    if horas <= PARADO_H:
+        return None
+    ha = f"{horas / 24:.0f} dias" if horas >= 72 else f"{horas:.0f} h"
+    return f"PARADO: sem rodada nova há {ha} (a última é a {max(feitas)}); confira o endereço da fonte"
+
+
 def montar_indice(estado: dict, agora: datetime) -> dict:
     """Só o que está inteiro no disco entra (a fonte da verdade são as pastas)."""
     modelos = {}
@@ -940,6 +959,7 @@ def montar_indice(estado: dict, agora: datetime) -> dict:
             "vars": {v: {"u": u, "off": off, "esc": esc, "desc": d} for v, (u, off, esc, d) in VARS[modelo].items()},
             "faixas": {r: st.get("faixas", {}).get(r) for r in rodadas},
             "erro": st.get("erro"),
+            "parado": st.get("parado"),
             "fila": st.get("pedido", {}).get("rodada") if st.get("pedido") else None,
         }
     return {"versao": VERSAO, "gerado": agora.strftime("%Y-%m-%dT%H:%M:%SZ"), "semDado": SEM_DADO, "modelos": modelos}
@@ -952,7 +972,7 @@ def rodada(agora: datetime | None = None, so: str | None = None, forcar: str | N
     ec = Eccodes()
     resultado, falhou = {}, False
     # Em série: o AIFS só depois do IFS (o mesmo servidor aberto, que limita pedidos).
-    # O ICON por último: é o mais demorado (~1,4 GB por rodada) e não deve atrasar os outros.
+    # O ICON por último: é o mais demorado (~1,6 GB por rodada) e não deve atrasar os outros.
     def de(m):
         return lambda st, ag, e, f: ifs_andar(st, ag, e, f, m)
 
@@ -967,6 +987,10 @@ def rodada(agora: datetime | None = None, so: str | None = None, forcar: str | N
             st["erro"] = st.get("erro") or str(e)
             resultado[modelo] = f"falhou — {e}"
             print(f"{modelo}: falhou — {e}", file=sys.stderr)
+        # Vale também para o "em dia" e o "nenhuma rodada disponível": é a idade da última que conta.
+        st["parado"] = parado(st, agora)
+        if st["parado"]:
+            resultado[modelo] = f"{resultado[modelo]} — {st['parado']}" if resultado[modelo] != "em dia" else st["parado"]
         # Guarda o progresso de cada modelo antes de seguir para o próximo.
         st["faixas"] = {k: v for k, v in st.get("faixas", {}).items() if k in st.get("feitas", [])}
         escrever_atomico(ESTADO, json.dumps(estado).encode())

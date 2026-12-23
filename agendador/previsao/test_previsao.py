@@ -515,11 +515,60 @@ class GfsIcon(Temp):
         self.assertIn("subregion=&toplat=8.5&leftlon=-76.5&rightlon=-41.5&bottomlat=-20.5", u)
         self.assertEqual(
             previsao.icon_url(t, "tot_prec", 6),
-            "https://opendata.dwd.de/weather/nwp/icon/grib/12/tot_prec/icon_global_icosahedral_single-level_2026110412_006_TOT_PREC.grib2.bz2",
+            "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/TOT_PREC/r/2026-11-04T12%3A00/s/PT006H00M.grib2",
         )
         self.assertEqual(len(previsao.GFS_PASSOS), 129)
         self.assertEqual(len(previsao.ICON_PASSOS), 61)
         self.assertEqual(previsao.dimensoes("icon"), (224, 272, 16))
+
+    def test_icon_le_o_grib_direto_e_a_grade_do_clat_clon(self):
+        ni, nj, _ = previsao.dimensoes("icon")
+        la, lo = np.meshgrid(previsao.LAT0 - np.arange(ni) * 0.125, previsao.LON0 + np.arange(nj) * 0.125, indexing="ij")
+        pedidos = []
+
+        def baixar(url, *a, **k):
+            pedidos.append(url)
+            return url.encode()
+
+        def ler(ec, msg):
+            var, passo = msg.decode().split("/p/")[1].split("/")[0], int(msg.decode()[-13:-10])
+            if var in ("CLAT", "CLON"):
+                return {"unidade": "Degree", "passo": 0, "valores": (la if var == "CLAT" else lo).ravel()}
+            # Chuva acumulada desde o início, 2 mm por hora; nuvens em %.
+            v = {"TOT_PREC": 2.0 * passo, "CLCT": 40.0, "T_2M": 300.0, "TD_2M": 295.0}.get(var, 5.0)
+            return {"unidade": {"TOT_PREC": "kg m**-2", "CLCT": "%"}.get(var, "K"), "passo": passo, "valores": np.full(ni * nj, v)}
+
+        with mock.patch.object(previsao, "baixar", baixar), mock.patch.object(previsao, "ler_bruto", ler), mock.patch.object(
+            previsao, "ICON_PASSOS", [0, 3, 6]
+        ), mock.patch.object(previsao, "ICON_GRADE", os.path.join(self.dir, "icon-grade.npz")):
+            passos, d = previsao.icon_rodada(datetime(2026, 12, 22, 12, tzinfo=UTC), None)
+        self.assertEqual(passos, [0, 3, 6])
+        self.assertAlmostEqual(float(d["chuva"][2, 0, 0]), 6.0, places=3)
+        self.assertAlmostEqual(float(d["nuvens"][1, 5, 5]), 40.0, places=3)
+        self.assertIn(previsao.ICON_URL + "/CLAT/r/2026-12-22T12%3A00/s/PT000H00M.grib2", pedidos)
+        # A rajada não existe no passo 0 (pedir daria 404 e derrubaria a rodada).
+        self.assertNotIn(previsao.ICON_URL + "/VMAX_10M/r/2026-12-22T12%3A00/s/PT000H00M.grib2", pedidos)
+
+    def test_modelo_sem_rodada_nova_e_acusado(self):
+        agora = datetime(2026, 12, 22, 12, tzinfo=UTC)
+        self.assertIsNone(previsao.parado({}, agora))
+        self.assertIsNone(previsao.parado({"feitas": ["2026122100"]}, agora))  # 36 h: ainda no ritmo
+        self.assertIn("há 48 h (a última é a 2026122012)", previsao.parado({"feitas": ["2026122000", "2026122012"]}, agora))
+        self.assertIn("há 20 dias", previsao.parado({"feitas": ["2026120300"]}, agora))
+        with open(previsao.ESTADO, "w") as f:
+            json.dump({"icon": {"feitas": ["2026120300"]}, "ifs": {"feitas": ["2026122200"]}}, f)
+        # O endereço mudou: tudo 404, "ainda não publicada".
+        with mock.patch.object(previsao, "Eccodes", lambda: None), mock.patch.object(previsao, "ifs_pronta", lambda *a: False), mock.patch.object(
+            previsao, "cams_andar", lambda *a: "em dia"
+        ):
+            r = previsao.rodada(agora)
+        self.assertEqual(r["ifs"], "em dia")
+        self.assertTrue(r["icon"].startswith("PARADO: sem rodada nova há 20 dias"))
+        self.assertFalse(r["_falhou"])
+        with open(os.path.join(previsao.PASTA, "indice.json")) as f:
+            m = json.load(f)["modelos"]
+        self.assertIsNone(m["ifs"]["parado"])
+        self.assertTrue(m["icon"]["parado"].startswith("PARADO"))
 
     def _campos(self, msgs, passo):
         class Ec:
