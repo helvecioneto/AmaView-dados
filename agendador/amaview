@@ -13,6 +13,7 @@
 #   amaview chave openwaters    grava o token opcional do AIS (embarcações; sem eco)
 #   amaview chave redemet       grava a chave da API da REDEMET (radares do DECEA; sem eco; testa antes)
 #   amaview chave hydrocron     grava a chave opcional do Hydrocron (SWOT; sem eco; testa antes)
+#   amaview chave wrf           grava a senha do FTP do LabMet/UFOPA (WRF 9 km; sem eco; testa antes, só com TLS)
 #   amaview chave opensky       grava a conta opcional da OpenSky (reserva das aeronaves; sem eco; testa antes)
 #   amaview chave github        gera a chave de leitura do repositório (privado) e mostra a parte pública; testa
 #   amaview disparar [g] roda um ciclo agora (chuva, radar ou sondagem)
@@ -794,6 +795,12 @@ PY
   echo "  em disco: $(du -sh /var/cache/amaview-meteo 2>/dev/null | cut -f1)"
 }
 
+# WRF da UFOPA: FTP do LabMet, usuário só de leitura. A chave pública do servidor (certificado
+# autoassinado) é conferida em todo pedido; a mesma está em agendador/previsao/wrf.py (PINO).
+WRF_NETRC="/etc/amaview/wrf.netrc"
+WRF_SERVIDOR="200.139.13.53"
+WRF_PINO="sha256//IYolrC36kRiBzYNEl5Kz2fjUWSHZvwXHhlgSsHkx888="
+
 # Previsão do ECMWF e do CAMS (agendador/previsao): timer independente do token —
 # lê os dados abertos do IFS e, com a chave do ADS em /etc/amaview/ads-key, o
 # CAMS; escreve em /var/cache/amaview-previsao, que o nginx serve. O GRIB é lido
@@ -812,6 +819,12 @@ instalar_previsao() {
     sudo chown root:amaview-previsao /etc/amaview/ads-key && sudo chmod 640 /etc/amaview/ads-key
   else
     amarelo "  sem chave do ADS em /etc/amaview/ads-key — o CAMS fica de fora (o IFS segue)"
+  fi
+  # A conta do FTP do LabMet (WRF da UFOPA): idem.
+  if sudo test -s "$WRF_NETRC"; then
+    sudo chown root:amaview-previsao "$WRF_NETRC" && sudo chmod 640 "$WRF_NETRC"
+  else
+    amarelo "  sem a senha do FTP do LabMet — o WRF da UFOPA fica de fora: rode amaview chave wrf"
   fi
   sudo cp "$DESTINO/agendador/previsao/amaview-previsao.service" "$DESTINO/agendador/previsao/amaview-previsao.timer" /etc/systemd/system/
   sudo systemctl daemon-reload
@@ -846,7 +859,8 @@ instalar_previsao_wn2() {
 }
 
 situacao_previsao() {
-  titulo "Previsão (ECMWF e CAMS)"
+  titulo "Previsão (UFOPA, ECMWF, GFS, ICON e CAMS)"
+  sudo test -s "$WRF_NETRC" || amarelo "  sem a senha do FTP do LabMet (WRF da UFOPA): rode amaview chave wrf"
   systemctl is-active --quiet amaview-previsao.timer \
     && verde "  timer ligado" || vermelho "  timer desligado — rode: amaview instalar"
   python3 - <<'PY' 2>/dev/null || amarelo "  sem indice.json ainda em /var/cache/amaview-previsao"
@@ -1422,6 +1436,51 @@ print("  saldo:", format(int(d.get("remaining_points") or 0), ",").replace(",", 
   sudo systemctl start amaview-ar.service && situacao_ar
 }
 
+# A senha do FTP do LabMet/UFOPA (usuário `labmet`, só leitura). Pedida sem eco, testada ANTES de
+# gravar (a listagem das rodadas e um pedaço de um arquivo, só com TLS e com a chave do servidor
+# conferida) e gravada 640 root:amaview-previsao como netrc: nunca vai para a linha de comando.
+gravar_conta_wrf() {
+  titulo "FTP do LabMet (WRF da UFOPA)"
+  if [ "${1:-}" = "remover" ]; then
+    sudo rm -f "$WRF_NETRC" && verde "  senha apagada; o WRF não recebe rodadas novas"
+    return 0
+  fi
+  if ! getent group amaview-previsao >/dev/null; then
+    vermelho "  o serviço da previsão não está instalado — rode antes: amaview instalar"
+    return 1
+  fi
+  local u="labmet" p esc netrc lista rodada marca
+  # IFS vazio: espaços no começo e no fim da senha continuam nela.
+  IFS= read -rsp "  Senha do usuário $u em $WRF_SERVIDOR (não aparece na tela): " p
+  echo
+  if [ -z "$p" ]; then vermelho "  senha vazia; nada gravado"; return 1; fi
+  esc="$(printf '%s' "$p" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  unset p
+  netrc="$(printf 'machine %s login "%s" password "%s"' "$WRF_SERVIDOR" "$u" "$esc")"
+  unset esc
+  local base=(curl -sS --fail -m 60 --ssl-reqd --insecure --pinnedpubkey "$WRF_PINO")
+  echo "  Testando…"
+  if ! lista="$("${base[@]}" --netrc-file <(printf '%s\n' "$netrc") --list-only "ftp://$WRF_SERVIDOR/wrf_carbonara/" 2>&1)"; then
+    unset netrc
+    printf '%s\n' "$lista" | tail -n 1 | sed 's/^/    /'
+    vermelho "  o FTP não aceitou — nada gravado"
+    echo "  (\"Access denied\": senha errada; \"public key does not match\": o certificado do servidor mudou, confira com o LabMet)"
+    return 1
+  fi
+  rodada="$(printf '%s\n' "$lista" | tr -d '\r' | grep -E '^[0-9]{10}$' | sort | tail -n 1)"
+  if [ -z "$rodada" ]; then unset netrc; vermelho "  a conta entrou, mas não há rodadas em wrf_carbonara/ — nada gravado"; return 1; fi
+  local d="${rodada:0:4}-${rodada:4:2}-${rodada:6:2}_${rodada:8:2}"
+  marca="$("${base[@]}" --netrc-file <(printf '%s\n' "$netrc") --range 0-2 "ftp://$WRF_SERVIDOR/wrf_carbonara/$rodada/wrfout_d01_$d%3A00%3A00" 2>/dev/null || true)"
+  if [ "$marca" != "CDF" ]; then unset netrc; vermelho "  a conta entrou, mas não consegui ler o d01 da rodada $rodada — nada gravado"; return 1; fi
+  verde "  aceita: rodada mais nova $rodada, leitura do d01 confirmada"
+  sudo mkdir -p /etc/amaview
+  sudo install -m 640 -o root -g amaview-previsao /dev/null "$WRF_NETRC"
+  printf '%s\n' "$netrc" | sudo tee "$WRF_NETRC" >/dev/null
+  unset netrc
+  verde "  gravada em $WRF_NETRC (640 root:amaview-previsao)"
+  echo "  A rodada entra sozinha em até 20 min (amaview-previsao.timer)."
+}
+
 # Chave da API da REDEMET (radares do DECEA: reserva do SIPAM e Rio Branco,
 # Vilhena, Chapada dos Guimarães — scripts/radar.mjs). Pedida sem eco,
 # testada ANTES de gravar (cabeçalho `api_key` pelo stdin: nunca na linha de
@@ -1522,6 +1581,7 @@ case "${1:-status}" in
       gsmap) gravar_conta_gsmap "${3:-}" ;;
       cemaden | openwaters) gravar_conta_dados "$2" "${3:-}" ;;
       redemet) gravar_chave_redemet "${3:-}" ;;
+      wrf) gravar_conta_wrf "${3:-}" ;;
       hydrocron) gravar_chave_hydrocron "${3:-}" ;;
       opensky) gravar_conta_opensky "${3:-}" ;;
       github) gravar_chave_github ;;

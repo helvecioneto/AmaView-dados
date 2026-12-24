@@ -505,13 +505,24 @@ mesmas sinóticas em texto. Logs: `journalctl -u amaview-meteo`.
 
 Testes (sem rede): `python3 -m unittest discover -s agendador/meteo`.
 
-## Previsão (ECMWF, NOAA, DWD e CAMS)
+## Previsão (UFOPA, ECMWF, NOAA, DWD e CAMS)
 
 A mesma máquina recorta na Amazônia Legal (8°N–20°S, 76°W–42°W) a previsão
 de tempo do **ECMWF IFS** e do **ECMWF AIFS** (dados abertos, CC BY 4.0), do
 **NOAA GFS** (domínio público) e do **DWD ICON** (CC BY 4.0) e a
 de fumaça do **CAMS** (Copernicus) para o modo "Próximos dias" do AmaView.
 
+- **WRF da UFOPA** (LabMet, 9 km, Leste da Amazônia, a partir do GFS; 24/12/2026, `wrf.py`): o
+  modelo padrão do AmaView. Rodadas de 00 e 12 UTC em `wrf_carbonara/<AAAAMMDDHH>/` no FTP do
+  laboratório (`200.139.13.53`, usuário de leitura `labmet`), domínio **d01**, nos horários do GFS
+  (3 em 3 h, até +72 h: 25 dos 73 arquivos). O wrfout é NetCDF clássico sem compressão, então só os
+  campos usados descem, por faixa de bytes: **35 MB por rodada em vez de 9 GB**, só na memória. Sai
+  na grade do próprio WRF, célula por célula (240 × 144, blocos de 24); sem rajada e sem nuvens. O
+  índice traz também `area` [oeste, sul, leste, norte]. Publicado: ~18 MB por rodada, as 3 últimas.
+  - Senha: `sudo amaview chave wrf` → `/etc/amaview/wrf.netrc` (640 `root:amaview-previsao`). Só com
+    TLS e com a chave pública do servidor conferida (certificado autoassinado): se o LabMet trocar o
+    certificado, confira e atualize `PINO` em `wrf.py` e `WRF_PINO` no `amaview`.
+  - No servidor deles: portas passivas 30000–30009 abertas e o `labmet` só com leitura.
 - **IFS**: rodadas de 00 e 12 UTC, 0,25°, 85 passos (de 3 em 3 h até +144 h,
   de 6 em 6 h até +360 h). Só os sete campos usados (`2t`, `2d`, `tp`, `10u`,
   `10v`, `10fg`, `tcc`) descem, por intervalo de bytes, com o `.index` de cada
@@ -540,7 +551,7 @@ de fumaça do **CAMS** (Copernicus) para o modo "Próximos dias" do AmaView.
   passos); publicado em **0,125°** (224 × 272, blocos de 16), cada ponto
   com a célula mais próxima — a correspondência sai do CLAT/CLON e fica em
   `/var/cache/amaview-previsao/icon-grade.npz` (refeita se a grade mudar).
-  O último da execução (IFS → AIFS → GFS → CAMS → ICON).
+  O último da execução (WRF → IFS → AIFS → GFS → CAMS → ICON).
 - **CAMS**: rodadas de 00 e 12 UTC, 0,4°, 41 passos (até +120 h). O pedido
   entra na fila do ADS e a execução seguinte do timer confere; se a rodada
   nova ainda não está no ADS (HTTP 400), pede a anterior. **Aerossol de
@@ -559,11 +570,12 @@ de fumaça do **CAMS** (Copernicus) para o modo "Próximos dias" do AmaView.
 | Peça | Onde |
 |---|---|
 | `previsao/previsao.py` | `amaview-previsao.timer` (a cada 20 min) → `/var/cache/amaview-previsao` |
+| `previsao/wrf.py` | o WRF da UFOPA: o FTP, o NetCDF por faixas de bytes e a grade |
 | `previsao/nginx-locais.conf` | `/previsao/v1/`: CORS `*`, gzip, rodada imutável, índice `no-cache` |
 
 URLs (em `https://147.15.84.134/previsao/v1/`):
 
-- `indice.json`: `{"versao", "gerado", "semDado", "modelos": {"ifs"|"aifs"|"gfs"|"icon"|"cams":
+- `indice.json`: `{"versao", "gerado", "semDado", "modelos": {"wrf"|"ifs"|"aifs"|"gfs"|"icon"|"cams":
   {"fonte", "rodadas", "passos", "grade": {"lat0", "lon0", "passo", "ni",
   "nj", "bloco"}, "vars": {nome: {"u", "off", "esc", "desc"}}, "faixas",
   "erro", "parado", "fila"}}}`.
@@ -571,7 +583,7 @@ URLs (em `https://147.15.84.134/previsao/v1/`):
   little-endian, valor = `off + esc × q`, 65535 = sem dado; linha i →
   lat0 − i·passo, coluna j → lon0 + j·passo (o centro do ponto).
 - `<modelo>/<AAAAMMDDHH>/serie/<bi>_<bj>.bin`: bloco de 2°×2° (8×8 pontos no
-  IFS, AIFS e GFS, 16×16 no ICON, 5×5 no CAMS) com todos os passos e variáveis, `[var][passo][linha][coluna]`.
+  IFS, AIFS e GFS, 16×16 no ICON, 5×5 no CAMS; no WRF, 24×24 pontos dele) com todos os passos e variáveis, `[var][passo][linha][coluna]`.
 
 Instalar: `amaview instalar`. Logs: `journalctl -u amaview-previsao`.
 Testes (sem rede): `python3 -m unittest discover -s agendador/previsao`.

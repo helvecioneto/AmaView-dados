@@ -28,6 +28,10 @@ Amazônia Legal.
   da grade publicada (0,125°) recebe a célula do ICON mais próxima; a
   correspondência sai das coordenadas das células (CLAT/CLON) e fica guardada
   em `icon-grade.npz`. É o último da execução (o mais demorado).
+- **WRF da UFOPA** (LabMet, 9 km, Leste da Amazônia, a partir do GFS): os passos do
+  GFS (3 h) até +72 h, lidos por faixas de bytes do FTP do laboratório; a grade
+  publicada é a do próprio WRF (só a região dele). Ver `wrf.py`. É o primeiro da
+  execução: é o modelo padrão do AmaView. Sem a conta do FTP, fica de fora.
 - **CAMS** (Atmosphere Data Store, conta e licença; chave em
   `/etc/amaview/ads-key`): rodadas de 00 e 12 UTC, grade de 0,4°, passos de 3 h
   até +120 h. O pedido entra na fila do ADS; a rodada seguinte do timer vê se
@@ -55,6 +59,7 @@ têm os mesmos blocos (2° = 8 pontos do IFS = 5 do CAMS).
   previsao.py aifs AAAAMMDDHH força uma rodada do AIFS (teste)
   previsao.py gfs AAAAMMDDHH  força uma rodada do GFS (teste)
   previsao.py icon AAAAMMDDHH força uma rodada do ICON (teste)
+  previsao.py wrf AAAAMMDDHH  força uma rodada do WRF da UFOPA (teste)
   previsao.py cams AAAAMMDDHH força o pedido do CAMS (teste; espera o ADS)
 """
 import ctypes
@@ -69,6 +74,8 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+import wrf
+
 # Sobe quando o formato dos .bin muda (cache imutável no navegador).
 VERSAO = 1
 RAIZ = os.environ.get("PREVISAO_RAIZ", "/var/cache/amaview-previsao")
@@ -82,6 +89,14 @@ AGENTE = "AmaView-previsao (+https://amaview.helvecio.uk/)"
 LAT0, LAT1 = 8.0, -20.0
 LON0, LON1 = -76.0, -42.0
 BLOCO_GRAUS = 2.0
+# O WRF da UFOPA cobre só o Leste da Amazônia (3,1°N–8,4°S, 64,5°W–45,2°W) e sai na grade DELE, célula por
+# célula (240 × 144, 9 km), sem reamostrar: na beira de um rio largo, meia célula de lado muda a temperatura em
+# 6 °C. As colunas são exatas (0,081037°); as linhas, Mercator, ficam a menos de 0,02° (2 km) da linha regular.
+WRF_PASSO = 0.081037
+WRF_NORTE, WRF_OESTE = 3.1373, -64.529716
+RECORTES = {"wrf": (WRF_NORTE, WRF_NORTE - 144 * WRF_PASSO, WRF_OESTE, WRF_OESTE + 240 * WRF_PASSO)}
+# Pontos por lado do bloco da série, onde não é 2° certos.
+BLOCOS = {"wrf": 24}
 SEM_DADO = 65535
 
 # Quantas rodadas de cada modelo ficam no disco (a atual e as anteriores, para
@@ -148,8 +163,10 @@ VARS["gfs"] = {**VARS["ifs"], "rajada": ("m/s", 0.0, 0.01, "rajada a 10 m no ins
 # ICON: as do IFS; a rajada é a máxima da última hora em todos os passos (conferido no GRIB em
 # 22/12/2026: `VMAX_10M` de 1 h até +180 h; no endereço antigo era de 3 h depois de +78 h).
 VARS["icon"] = {**VARS["ifs"], "rajada": ("m/s", 0.0, 0.01, "rajada máxima a 10 m na última hora")}
+# WRF: sem rajada nem nuvens (o wrfout não traz a rajada, e as nuvens por nível não são usadas no site).
+VARS["wrf"] = {k: VARS["ifs"][k] for k in ("t2m", "ur", "chuva", "u10", "v10")}
 # O ICON é publicado em 0,125° (o modelo tem ~13 km): 0,25° jogaria fora a resolução que é a razão de tê-lo.
-PASSO_GRADE = {"ifs": 0.25, "aifs": 0.25, "gfs": 0.25, "icon": 0.125, "cams": 0.4}
+PASSO_GRADE = {"ifs": 0.25, "aifs": 0.25, "gfs": 0.25, "icon": 0.125, "cams": 0.4, "wrf": WRF_PASSO}
 # Campos do IFS que são baixados (shortName do ECMWF).
 IFS_CAMPOS = ("2t", "2d", "tp", "10u", "10v", "10fg", "tcc")
 CAMS_CAMPOS = {
@@ -162,10 +179,16 @@ CAMS_CAMPOS = {
 CAMS_PARAM = {210210: "omaod550", 210211: "bcaod550", 210207: "aod550", 210073: "pm2p5"}
 
 
+def recorte(modelo: str) -> tuple[float, float, float, float]:
+    """(norte, sul, oeste, leste) do modelo."""
+    return RECORTES.get(modelo, (LAT0, LAT1, LON0, LON1))
+
+
 def dimensoes(modelo: str) -> tuple[int, int, int]:
     """(linhas, colunas, pontos por bloco) da grade recortada do modelo."""
     p = PASSO_GRADE[modelo]
-    return round((LAT0 - LAT1) / p), round((LON1 - LON0) / p), round(BLOCO_GRAUS / p)
+    n, s, o, l = recorte(modelo)
+    return round((n - s) / p), round((l - o) / p), BLOCOS.get(modelo) or round(BLOCO_GRAUS / p)
 
 
 # ---------------------------------------------------------------------------
@@ -541,6 +564,8 @@ def ifs_pronta(t: datetime, modelo: str = "ifs") -> bool:
         return gfs_pronta(t)
     if modelo == "icon":
         return icon_pronta(t)
+    if modelo == "wrf":
+        return wrf.pronta(t)
     try:
         baixar(ifs_base(t, ECMWF_ABERTO[modelo][1][-1], modelo) + ".index", metodo="HEAD", tentativas=1)
         return True
@@ -886,6 +911,25 @@ def cams_andar(estado: dict, agora: datetime, ec: Eccodes, forcar: str | None = 
     return f"{pedido['rodada']} publicada"
 
 
+def wrf_andar(estado: dict, agora: datetime, ec: Eccodes, forcar: str | None = None) -> str:
+    """O WRF da UFOPA: a rodada mais nova do FTP que ainda não foi feita (a conta é opcional)."""
+    if not wrf.tem_conta():
+        return "sem a conta do FTP (amaview chave wrf)"
+    return ifs_andar(estado, agora, ec, forcar, "wrf")
+
+
+def wrf_rodada(t: datetime, estado: dict) -> tuple[list[int], dict]:
+    import numpy as np
+
+    ni, nj, _ = dimensoes("wrf")
+    n, _, o, _ = recorte("wrf")
+    t0 = time.time()
+    dados, area = wrf.rodada(t, n - np.arange(ni) * PASSO_GRADE["wrf"], o + np.arange(nj) * PASSO_GRADE["wrf"])
+    estado["area"] = area
+    print(f"wrf {nome_rodada(t)}: {len(wrf.PASSOS)} passos lidos em {(time.time() - t0) / 60:.1f} min")
+    return wrf.PASSOS, dados
+
+
 def ifs_andar(estado: dict, agora: datetime, ec: Eccodes, forcar: str | None = None, modelo: str = "ifs") -> str:
     """Um passo do IFS ou do AIFS: a rodada mais nova pronta que ainda não foi feita."""
     feitas = set(estado.get("feitas", []))
@@ -906,7 +950,7 @@ def ifs_andar(estado: dict, agora: datetime, ec: Eccodes, forcar: str | None = N
         return "em dia"
     n = nome_rodada(alvo)
     try:
-        passos, dados = ifs_rodada(alvo, ec, modelo)
+        passos, dados = wrf_rodada(alvo, estado) if modelo == "wrf" else ifs_rodada(alvo, ec, modelo)
         faixa = publicar(modelo, n, passos, dados)
     except Exception as e:  # noqa: BLE001
         falhas[n] = time.time()
@@ -944,6 +988,7 @@ def montar_indice(estado: dict, agora: datetime) -> dict:
         "aifs": ("ECMWF AIFS Single, modelo de aprendizado de máquina (dados abertos), CC BY 4.0", AIFS_PASSOS),
         "gfs": ("NOAA GFS (domínio público)", GFS_PASSOS),
         "icon": ("ICON global — Fonte: Deutscher Wetterdienst (DWD), CC BY 4.0", ICON_PASSOS),
+        "wrf": ("WRF 9 km do LabMet/UFOPA, a partir do GFS (NOAA)", wrf.PASSOS),
         "cams": ("CAMS global (Copernicus/ECMWF) — Contains modified Copernicus Atmosphere Monitoring Service information", CAMS_PASSOS),
     }
     for modelo, (fonte, passos) in fontes.items():
@@ -951,12 +996,18 @@ def montar_indice(estado: dict, agora: datetime) -> dict:
         rodadas = sorted((n for n in os.listdir(pasta) if n.isdigit()), reverse=True) if os.path.isdir(pasta) else []
         ni, nj, b = dimensoes(modelo)
         st = estado.get(modelo, {})
+        # Sem a conta do FTP nem rodada no disco, o WRF nem aparece.
+        if modelo == "wrf" and not rodadas:
+            continue
+        norte, _, oeste, _ = recorte(modelo)
         modelos[modelo] = {
             "fonte": fonte,
             "rodadas": rodadas,
             "passos": passos,
-            "grade": {"lat0": LAT0, "lon0": LON0, "passo": PASSO_GRADE[modelo], "ni": ni, "nj": nj, "bloco": b},
+            "grade": {"lat0": norte, "lon0": oeste, "passo": PASSO_GRADE[modelo], "ni": ni, "nj": nj, "bloco": b},
             "vars": {v: {"u": u, "off": off, "esc": esc, "desc": d} for v, (u, off, esc, d) in VARS[modelo].items()},
+            # A área com dado [oeste, sul, leste, norte], quando é menor que a grade (o WRF).
+            **({"area": st["area"]} if st.get("area") else {}),
             "faixas": {r: st.get("faixas", {}).get(r) for r in rodadas},
             "erro": st.get("erro"),
             "parado": st.get("parado"),
@@ -976,7 +1027,7 @@ def rodada(agora: datetime | None = None, so: str | None = None, forcar: str | N
     def de(m):
         return lambda st, ag, e, f: ifs_andar(st, ag, e, f, m)
 
-    for modelo, andar in (("ifs", ifs_andar), ("aifs", de("aifs")), ("gfs", de("gfs")), ("cams", cams_andar), ("icon", de("icon"))):
+    for modelo, andar in (("wrf", wrf_andar), ("ifs", ifs_andar), ("aifs", de("aifs")), ("gfs", de("gfs")), ("cams", cams_andar), ("icon", de("icon"))):
         if so and so != modelo:
             continue
         st = estado.setdefault(modelo, {})
@@ -1003,7 +1054,7 @@ def rodada(agora: datetime | None = None, so: str | None = None, forcar: str | N
 
 
 def main() -> None:
-    if len(sys.argv) == 3 and sys.argv[1] in ("ifs", "aifs", "gfs", "icon", "cams"):
+    if len(sys.argv) == 3 and sys.argv[1] in ("wrf", "ifs", "aifs", "gfs", "icon", "cams"):
         modelo, alvo = sys.argv[1], sys.argv[2]
         if modelo == "cams":
             # Teste: pede e espera aqui mesmo, em vez de deixar para o próximo timer.

@@ -503,6 +503,7 @@ class Aifs(Temp):
         ), mock.patch.object(previsao, "cams_andar", andar("cams")):
             r = previsao.rodada(datetime(2026, 11, 4, 9, tzinfo=UTC))
         self.assertEqual(ordem, ["ifs", "aifs", "gfs", "cams", "icon"])
+        self.assertIn("sem a conta", r["wrf"])
         self.assertFalse(r["_falhou"])
 
 
