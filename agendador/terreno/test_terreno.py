@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import urllib.error
 import urllib.parse
 from unittest import mock
 
@@ -38,6 +39,10 @@ CAR_PA = {
                         "area": 80.0, "m_fiscal": 1.07, "tipo_imovel": "AST", "municipio": "São Félix do Xingu", "uf": "PA"}},
     ],
 }
+
+# O aviso da Dataprev na manutenção de 25/12/2026 (o SICAR redireciona tudo para ele).
+MANUTENCAO = ("<h1>Manuten&ccedil;&atilde;o Tempor&aacute;ria</h1><p>A Dataprev informa que o sistema encontra-se temporariamente "
+              "indispon&iacute;vel para manuten&ccedil;&atilde;o, com previs&atilde;o de restabelecimento <b>&agrave;s 7h do dia 26/12/2026</b>.</p>")
 
 
 def gravar(pasta, ano, valores, x0=X0):
@@ -194,6 +199,41 @@ class TestCar(unittest.TestCase):
         terreno._falha_car[0] -= terreno.PAUSA_CAR
         terreno.consultar_car("PA", -6.6, -52.6, abrir)
         self.assertEqual(len(chamadas), 2)
+
+    def test_conexao_derrubada_tenta_mais_uma_vez(self):
+        chamadas = []
+
+        def abrir(pedido, timeout):
+            chamadas.append(1)
+            if len(chamadas) == 1:
+                raise ConnectionResetError("Remote end closed connection without response")
+            return Resposta(json.dumps(CAR_PA).encode())
+
+        with mock.patch.object(terreno, "CAR_ESPERA", 0):
+            r = terreno.consultar_car("PA", -6.5, -52.5, abrir)
+        self.assertEqual((r["situacao"], len(r["imoveis"]), len(chamadas)), ("ok", 3, 2))
+
+    def test_manutencao_diz_a_volta_e_vale_para_a_pausa(self):
+        chamadas = []
+
+        def urlopen(pedido, timeout, context):
+            chamadas.append(1)
+            raise urllib.error.HTTPError("https://geoserver.car.gov.br/geoserver/sicar/manutencao", 500, "Internal Server Error", {}, io.BytesIO(MANUTENCAO.encode()))
+
+        aviso = {"situacao": "indisponivel", "imoveis": [], "motivo": "manutencao", "previsao": "2026-12-26T07:00:00-03:00"}
+        with mock.patch.object(terreno.urllib.request, "urlopen", urlopen):
+            self.assertEqual(terreno.consultar_car("PA", -6.5, -52.5), aviso)
+            self.assertEqual(terreno.consultar_car("PA", -6.6, -52.6), aviso)  # na pausa, o mesmo aviso
+        self.assertEqual(len(chamadas), 1)
+        # Voltou: o aviso some.
+        terreno._falha_car[0] -= terreno.PAUSA_CAR
+        terreno.consultar_car("PA", -6.6, -52.6, lambda p, timeout: Resposta(json.dumps(CAR_PA).encode()))
+        self.assertEqual(terreno._aviso_car[0], {})
+
+    def test_volta_prevista(self):
+        self.assertEqual(terreno.volta_prevista("previsão às 19h30 do dia 02/01/2027."), "2027-01-02T19:30:00-03:00")
+        self.assertIsNone(terreno.volta_prevista("sistema em manutenção, sem previsão"))
+        self.assertIsNone(terreno.volta_prevista("às 7h do dia 31/02/2027"))
 
     def test_sem_uf_nao_consulta(self):
         self.assertEqual(terreno.consultar_car(None, -6.5, -52.5, None)["situacao"], "sem_uf")

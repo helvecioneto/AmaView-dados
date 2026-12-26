@@ -227,6 +227,14 @@ def parte_cemaden(foco: dict) -> object:
     return recorte_cemaden(*cemaden_publicado(), foco["lat"], foco["lon"])
 
 
+def completa(nome: str, parte: object) -> bool:
+    """A parte não precisa ser buscada de novo. O terreno sem o CAR (o SICAR
+    fora do ar na hora da denúncia) serve, mas é refeito no próximo pedido."""
+    if nome == "terreno" and isinstance(parte, dict):
+        return (parte.get("car") or {}).get("situacao") != "indisponivel"
+    return parte is not None
+
+
 def montar(foco: dict, uf: str | None, antes: dict | None) -> dict:
     """O retrato: as partes que já havia ficam; as que faltam são buscadas agora."""
     agora = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -240,13 +248,13 @@ def montar(foco: dict, uf: str | None, antes: dict | None) -> dict:
     }
     quando = dict((antes or {}).get("quando") or {})
     for nome in PARTES:
-        if partes.get(nome) is not None:
+        if completa(nome, partes.get(nome)):
             continue
         try:
             partes[nome] = fazer[nome]()
             quando[nome] = agora
         except Exception as e:  # noqa: BLE001 — a parte fica para o próximo pedido
-            partes[nome] = None
+            partes.setdefault(nome, None)
             print(f"retrato: {nome}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     return {
         "versao": VERSAO,
@@ -316,13 +324,13 @@ def pedir_retrato(codigo: str, uf: str | None) -> tuple[int, dict]:
         return 400, {"erro": "código inválido"}
     with GUARDA.do_codigo(codigo):
         antes = ler(codigo)
-        if antes and all(antes.get("partes", {}).get(p) is not None for p in PARTES):
+        if antes and all(completa(p, antes.get("partes", {}).get(p)) for p in PARTES):
             return 200, {"codigo": codigo, "criado": antes.get("criado"), "novo": False}
         if not antes and not GUARDA.cabe_mais_um():
             return 429, {"erro": "limite de retratos do dia"}
         retrato = montar(foco, uf, antes)
         gravar(codigo, retrato)
-        faltam = [p for p in PARTES if retrato["partes"].get(p) is None]
+        faltam = [p for p in PARTES if not completa(p, retrato["partes"].get(p))]
         print(f"retrato {codigo}: {'completado' if antes else 'criado'}{f' (faltam {faltam})' if faltam else ''}", flush=True)
         return 200, {"codigo": codigo, "criado": retrato["criado"], "novo": not antes, "faltam": faltam}
 

@@ -106,6 +106,19 @@ class Guardar(unittest.TestCase):
         with mock.patch.object(retrato, "montar", side_effect=AssertionError("não devia montar")):
             self.assertEqual(retrato.pedir_retrato("4yywg.7l9yo.8eed6.6", "PA")[1]["novo"], False)
 
+    def test_terreno_sem_o_car_e_refeito_quando_o_sicar_volta(self):
+        sem, com = {"car": {"situacao": "indisponivel"}}, {"car": {"situacao": "ok"}}
+        cod = "4yywg.7l9yo.8eed6.6"
+        with self.partes(), mock.patch.object(retrato, "parte_terreno", lambda *_: sem):
+            self.assertEqual(retrato.pedir_retrato(cod, "PA")[1]["faltam"], ["terreno"])
+        # A nova busca falhou: o que havia fica.
+        with self.partes(falha=("terreno",)):
+            retrato.pedir_retrato(cod, "PA")
+        self.assertEqual(retrato.ler(cod)["partes"]["terreno"], sem)
+        with self.partes(), mock.patch.object(retrato, "parte_terreno", lambda *_: com):
+            self.assertEqual(retrato.pedir_retrato(cod, "PA")[1]["faltam"], [])
+        self.assertEqual(retrato.ler(cod)["partes"]["terreno"], com)
+
     def test_nada_de_quem_pede(self):
         with self.partes():
             retrato.pedir_retrato("4yywg.7l9yo.8eed6.6", "PA")

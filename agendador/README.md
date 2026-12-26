@@ -844,7 +844,10 @@ espelhos, é um **serviço que responde por ponto** (`amaview-terreno`, porta
   com 100 KB). ~10 KB por ponto, ~3 KB comprimido. O CAR
   não publica nome nem CPF, e o serviço não procura isso em outro lugar. A UF
   vem do app (a do INPE ou a do município estimado); sem ela, só o MapBiomas.
-  O SICAR fora do ar vira `"situacao": "indisponivel"`.
+  O SICAR fora do ar vira `"situacao": "indisponivel"`. Na manutenção
+  programada ele redireciona tudo para `/manutencao` (visto em 25/12/2026), e a
+  resposta traz também `"motivo": "manutencao"` e `"previsao"` (a volta que o
+  aviso informa, ou `null`). Conexão derrubada e 5xx ganham mais uma tentativa.
 - **Cache e limite**: a resposta de um ponto não muda. O serviço diz ao nginx
   por quanto tempo guardá-la (`X-Accel-Expires`: 7 dias; 2 min sem o CAR ou
   com a série incompleta); o nginx guarda até 200 MB e limita a 5 pedidos/s

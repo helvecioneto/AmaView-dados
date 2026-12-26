@@ -24,17 +24,21 @@ nginx guarda em cache (X-Accel-Expires) e limita a taxa por IP.
 """
 from __future__ import annotations
 
+import html
 import http.server
 import json
 import math
 import os
+import re
 import ssl
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 from osgeo import gdal, ogr
@@ -214,6 +218,10 @@ CACHE_CAR = CacheCar()
 PAUSA_CAR = 60
 SEMAFORO_CAR = threading.BoundedSemaphore(4)
 _falha_car = [0.0]
+# O que a última falha disse (a manutenção e a volta prevista), para os pedidos da pausa.
+_aviso_car: list[dict] = [{}]
+# Conexão derrubada ou 5xx passageiro: mais uma tentativa antes de desistir.
+CAR_ESPERA = 0.5
 
 
 def circulo_latlon(lat: float, lon: float, raio_m: float = RAIO_M, n: int = 24) -> str:
@@ -297,8 +305,59 @@ def imoveis_car(geojson: dict, lat: float | None = None, lon: float | None = Non
     return saida
 
 
+class Manutencao(Exception):
+    """O SICAR em manutenção programada, com a volta prevista (ISO), se o aviso disser."""
+
+    def __init__(self, previsao: str | None) -> None:
+        super().__init__(f"SICAR em manutenção, volta prevista {previsao or 'não informada'}")
+        self.previsao = previsao
+
+
+def volta_prevista(pagina: str) -> str | None:
+    """A volta escrita no aviso da Dataprev ("às 7h do dia 26/12/2026"), no
+    horário de Brasília; None se o texto mudar."""
+    texto = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", pagina)).split())
+    m = re.search(r"às\s+(\d{1,2})\s*[h:]\s*(\d{2})?\D{0,20}?dia\s+(\d{1,2})/(\d{1,2})/(\d{4})", texto, re.I)
+    if not m:
+        return None
+    hora, minuto, dia, mes, ano = int(m[1]), int(m[2] or 0), int(m[3]), int(m[4]), int(m[5])
+    try:
+        return datetime(ano, mes, dia, hora, minuto, tzinfo=timezone(timedelta(hours=-3))).isoformat()
+    except ValueError:
+        return None
+
+
 def abrir_car(pedido, timeout):
-    return urllib.request.urlopen(pedido, timeout=timeout, context=TLS_CAR)
+    """Na manutenção, o SICAR redireciona tudo para /manutencao, que responde
+    500 com o aviso (visto em 25/12/2026)."""
+    try:
+        r = urllib.request.urlopen(pedido, timeout=timeout, context=TLS_CAR)
+    except urllib.error.HTTPError as e:
+        if "manutencao" in (e.geturl() or ""):
+            raise Manutencao(volta_prevista(e.read(200_000).decode("utf-8", "replace"))) from None
+        raise
+    if "manutencao" in r.geturl():
+        with r:
+            raise Manutencao(volta_prevista(r.read(200_000).decode("utf-8", "replace")))
+    return r
+
+
+def passageira(e: Exception) -> bool:
+    """Vale tentar mais uma vez: a conexão caiu ou o servidor deu 5xx. O
+    tempo-limite não, que já custou 10 s a quem espera."""
+    return isinstance(e, ConnectionError) or (isinstance(e, urllib.error.HTTPError) and e.code >= 500)
+
+
+def baixar_car(pedido, abrir) -> dict:
+    try:
+        with abrir(pedido, timeout=CAR_TEMPO) as r:
+            return json.loads(r.read())
+    except Exception as e:  # noqa: BLE001 — só repete o que é passageiro
+        if not passageira(e):
+            raise
+    time.sleep(CAR_ESPERA)
+    with abrir(pedido, timeout=CAR_TEMPO) as r:
+        return json.loads(r.read())
 
 
 def consultar_car(uf: str | None, lat: float, lon: float, abrir=abrir_car) -> dict:
@@ -309,18 +368,19 @@ def consultar_car(uf: str | None, lat: float, lon: float, abrir=abrir_car) -> di
     if guardado is not None:
         return {"situacao": "ok", "imoveis": guardado}
     if time.time() - _falha_car[0] < PAUSA_CAR or not SEMAFORO_CAR.acquire(timeout=CAR_TEMPO):
-        return {"situacao": "indisponivel", "imoveis": []}
+        return {"situacao": "indisponivel", "imoveis": [], **_aviso_car[0]}
     pedido = urllib.request.Request(url_car(uf, lat, lon), headers={"User-Agent": AGENTE})
     inicio = time.time()
     try:
-        with abrir(pedido, timeout=CAR_TEMPO) as r:
-            dado = json.loads(r.read())
+        dado = baixar_car(pedido, abrir)
+        _aviso_car[0] = {}
         if time.time() - inicio > 2 * CAR_TEMPO:  # respondeu, mas devagar demais: pausa também
             _falha_car[0] = time.time()
     except Exception as e:  # noqa: BLE001 — qualquer falha do SICAR vira "indisponível"
         _falha_car[0] = time.time()
+        _aviso_car[0] = {"motivo": "manutencao", "previsao": e.previsao} if isinstance(e, Manutencao) else {}
         print(f"CAR {uf} {lat},{lon}: {type(e).__name__}: {e}", file=sys.stderr)
-        return {"situacao": "indisponivel", "imoveis": []}
+        return {"situacao": "indisponivel", "imoveis": [], **_aviso_car[0]}
     finally:
         SEMAFORO_CAR.release()
     imoveis = imoveis_car(dado, lat, lon)
