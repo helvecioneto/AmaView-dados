@@ -62,9 +62,9 @@ def tem_conta() -> bool:
         return False
 
 
-def arquivo(t: datetime, passo: int) -> str:
+def arquivo(t: datetime, passo: int, dominio: str = DOMINIO) -> str:
     v = t + timedelta(hours=passo)
-    return f"wrfout_{DOMINIO}_{v:%Y-%m-%d_%H}:00:00"
+    return f"wrfout_{dominio}_{v:%Y-%m-%d_%H}:00:00"
 
 
 def rodadas() -> list[str]:
@@ -216,6 +216,17 @@ def umidade(t_k, q, p_pa):
     return np.clip(100.0 * e / es, 0.0, 100.0)
 
 
+def conferir(cab: dict, campos: dict, nome: str, t: datetime, dominio: str = DOMINIO) -> None:
+    """Recusa um arquivo de outra rodada (não pode virar previsão desta), de outra grade ou incompleto."""
+    import numpy as np
+
+    inicio = cab["atributos"].get("SIMULATION_START_DATE", "").strip("\0 ")
+    if inicio != f"{t:%Y-%m-%d_%H}:00:00" or cab["atributos"].get("GRID_ID") != int(dominio[1:]):
+        raise ValueError(f"{nome}: é da rodada {inicio or '?'}, domínio {cab['atributos'].get('GRID_ID')}")
+    if not all(np.isfinite(campos[n]).all() for n in CAMPOS) or not 200 < campos["T2"].mean() < 330:
+        raise ValueError(f"{nome}: campos com valor impossível (arquivo incompleto?)")
+
+
 def rodada(t: datetime, lats_q, lons_q, ler=ler_arquivo) -> tuple[dict, list[float]]:
     """({var: [passo][lat][lon]}, área [oeste, sul, leste, norte] dos centros do domínio).
 
@@ -233,10 +244,7 @@ def rodada(t: datetime, lats_q, lons_q, ler=ler_arquivo) -> tuple[dict, list[flo
     for k, s in enumerate(PASSOS):
         nome = arquivo(t, s)
         cab, c = ler(f"{pasta}/{nome}", CAMPOS + (("XLAT", "XLONG") if li is None else ()))
-        # O início da rodada tem de ser o da pasta: um arquivo de outra não pode virar previsão desta.
-        inicio = cab["atributos"].get("SIMULATION_START_DATE", "").strip("\0 ")
-        if inicio != f"{t:%Y-%m-%d_%H}:00:00" or cab["atributos"].get("GRID_ID") != int(DOMINIO[1:]):
-            raise ValueError(f"{nome}: é da rodada {inicio or '?'}, domínio {cab['atributos'].get('GRID_ID')}")
+        conferir(cab, c, nome, t)
         if li is None:
             la, lo = c["XLAT"], c["XLONG"]
             if np.abs(la - la[:, :1]).max() > 1e-3 or np.abs(lo - lo[:1]).max() > 1e-3:
@@ -250,8 +258,6 @@ def rodada(t: datetime, lats_q, lons_q, ler=ler_arquivo) -> tuple[dict, list[flo
             alvo = out[var][k]
             alvo[dentro] = grade[origem]
 
-        if not all(np.isfinite(c[n]).all() for n in CAMPOS) or not 200 < c["T2"].mean() < 330:
-            raise ValueError(f"{nome}: campos com valor impossível (arquivo incompleto?)")
         por("t2m", c["T2"] - 273.15)
         por("ur", umidade(c["T2"], c["Q2"], c["PSFC"]))
         por("u10", c["U10"])

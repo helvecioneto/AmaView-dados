@@ -133,7 +133,8 @@ class Rodada(Temp):
         return mock.patch.multiple(wrf, curl=ftp, tem_conta=lambda: True)
 
     def rodar(self, ftp, agora=datetime(2026, 12, 24, 8, tzinfo=timezone.utc)):
-        with self.com(ftp), mock.patch.object(previsao, "Eccodes", lambda: None):
+        # A previsão por município tem os testes dela (test_municipios.py).
+        with self.com(ftp), mock.patch.object(previsao, "Eccodes", lambda: None), mock.patch.object(previsao, "municipios_andar", lambda st: None):
             return previsao.rodada(agora, "wrf")
 
     def indice(self):

@@ -522,6 +522,10 @@ de fumaça do **CAMS** (Copernicus) para o modo "Próximos dias" do AmaView.
   - Senha: `sudo amaview chave wrf` → `/etc/amaview/wrf.netrc` (640 `root:amaview-previsao`). Só com
     TLS e com a chave pública do servidor conferida (certificado autoassinado): se o LabMet trocar o
     certificado, confira e atualize `PINO` em `wrf.py` e `WRF_PINO` no `amaview`.
+  - **Por município** (25/12/2026, `municipios.py`): logo depois da rodada, a previsão de hora em hora das
+    sedes, por trás de `https://amaview.org/previsoes`. As da grade interna (**d02**, 3 km) e, pela de 9 km,
+    Jacareacanga e Novo Progresso. Sede em célula de água usa a de terra mais próxima (até 15 km); o dia é o
+    civil do fuso do município. Falhou: o WRF segue no ar e ela tenta de novo depois de 30 min.
   - No servidor deles: portas passivas 30000–30009 abertas e o `labmet` só com leitura.
 - **IFS**: rodadas de 00 e 12 UTC, 0,25°, 85 passos (de 3 em 3 h até +144 h,
   de 6 em 6 h até +360 h). Só os sete campos usados (`2t`, `2d`, `tp`, `10u`,
@@ -571,6 +575,7 @@ de fumaça do **CAMS** (Copernicus) para o modo "Próximos dias" do AmaView.
 |---|---|
 | `previsao/previsao.py` | `amaview-previsao.timer` (a cada 20 min) → `/var/cache/amaview-previsao` |
 | `previsao/wrf.py` | o WRF da UFOPA: o FTP, o NetCDF por faixas de bytes e a grade |
+| `previsao/municipios.py` | o WRF por sede municipal, em JSON e em texto |
 | `previsao/nginx-locais.conf` | `/previsao/v1/`: CORS `*`, gzip, rodada imutável, índice `no-cache` |
 
 URLs (em `https://147.15.84.134/previsao/v1/`):
@@ -584,6 +589,9 @@ URLs (em `https://147.15.84.134/previsao/v1/`):
   lat0 − i·passo, coluna j → lon0 + j·passo (o centro do ponto).
 - `<modelo>/<AAAAMMDDHH>/serie/<bi>_<bj>.bin`: bloco de 2°×2° (8×8 pontos no
   IFS, AIFS e GFS, 16×16 no ICON, 5×5 no CAMS; no WRF, 24×24 pontos dele) com todos os passos e variáveis, `[var][passo][linha][coluna]`.
+- `wrf/<AAAAMMDDHH>/municipios/`: `resumo.{json,txt}` (os dias de todos) e `<nome ou código do IBGE>.{json,txt}`
+  (com as horas). A última rodada que os tem está em `municipios`, no WRF do índice. Formato em
+  `docs/previsoes-api.md`, no repositório AmaView.
 
 Instalar: `amaview instalar`. Logs: `journalctl -u amaview-previsao`.
 Testes (sem rede): `python3 -m unittest discover -s agendador/previsao`.

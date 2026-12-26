@@ -74,6 +74,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+import municipios
 import wrf
 
 # Sobe quando o formato dos .bin muda (cache imutável no navegador).
@@ -918,6 +919,29 @@ def wrf_andar(estado: dict, agora: datetime, ec: Eccodes, forcar: str | None = N
     return ifs_andar(estado, agora, ec, forcar, "wrf")
 
 
+def municipios_andar(estado: dict) -> str | None:
+    """A previsão por sede municipal da última rodada do WRF (`municipios.py`), se ainda falta (None = em dia).
+
+    À parte do WRF de propósito: se falhar, o mapa e a ficha seguem, e ela tenta de novo depois.
+    """
+    n = max(estado.get("feitas", []), default=None)
+    pasta = os.path.join(PASTA, "wrf", n or "")
+    if n is None or not wrf.tem_conta() or not os.path.isdir(pasta) or os.path.isdir(os.path.join(pasta, "municipios")):
+        return None
+    falha = estado.get("falha_municipios", {})
+    if falha.get("rodada") == n and time.time() - falha.get("quando", 0) < ESPERA_FALHA_S:
+        return "esperando para tentar de novo"
+    try:
+        t0 = time.time()
+        quantos = municipios.publicar(instante_rodada(n), pasta)
+    except Exception as e:  # noqa: BLE001
+        estado["falha_municipios"] = {"rodada": n, "quando": time.time(), "erro": str(e)}
+        raise
+    estado.pop("falha_municipios", None)
+    print(f"municípios {n}: {quantos} sedes em {(time.time() - t0) / 60:.1f} min")
+    return f"{n} publicada"
+
+
 def wrf_rodada(t: datetime, estado: dict) -> tuple[list[int], dict]:
     import numpy as np
 
@@ -1006,6 +1030,8 @@ def montar_indice(estado: dict, agora: datetime) -> dict:
             "passos": passos,
             "grade": {"lat0": norte, "lon0": oeste, "passo": PASSO_GRADE[modelo], "ni": ni, "nj": nj, "bloco": b},
             "vars": {v: {"u": u, "off": off, "esc": esc, "desc": d} for v, (u, off, esc, d) in VARS[modelo].items()},
+            # A última rodada com a previsão por município (`municipios.py`).
+            **({"municipios": m} if modelo == "wrf" and (m := next((r for r in rodadas if os.path.isdir(os.path.join(pasta, r, "municipios"))), None)) else {}),
             # A área com dado [oeste, sul, leste, norte], quando é menor que a grade (o WRF).
             **({"area": st["area"]} if st.get("area") else {}),
             "faixas": {r: st.get("faixas", {}).get(r) for r in rodadas},
@@ -1038,6 +1064,14 @@ def rodada(agora: datetime | None = None, so: str | None = None, forcar: str | N
             st["erro"] = st.get("erro") or str(e)
             resultado[modelo] = f"falhou — {e}"
             print(f"{modelo}: falhou — {e}", file=sys.stderr)
+        if modelo == "wrf":
+            try:
+                if m := municipios_andar(st):
+                    resultado["municípios"] = m
+            except Exception as e:  # noqa: BLE001
+                falhou = True
+                resultado["municípios"] = f"falhou — {e}"
+                print(f"municípios: falhou — {e}", file=sys.stderr)
         # Vale também para o "em dia" e o "nenhuma rodada disponível": é a idade da última que conta.
         st["parado"] = parado(st, agora)
         if st["parado"]:
