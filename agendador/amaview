@@ -1010,7 +1010,7 @@ situacao_rastreio_chuva() {
   python3 - <<'PY' 2>/dev/null || amarelo "  sem índice ainda em /var/cache/amaview-rastreio-chuva"
 import json
 from datetime import datetime, timezone
-i = json.load(open("/var/cache/amaview-rastreio-chuva/rastreio-chuva/v1/indice.json"))
+i = json.load(open("/var/cache/amaview-rastreio-chuva/rastreio-chuva/v2/indice.json"))
 q = i["quadros"]
 agora = datetime.now(timezone.utc)
 print(f"  {len(q)} horários nas últimas 48 h (esperados 96)")

@@ -696,11 +696,11 @@ Testes (sem rede): `python3 -m unittest discover -s agendador/gsmap`.
 
 O [pyForTraCC](https://github.com/fortracc/pyfortracc) acompanha, de um horário
 do GSMaP_NOW para o outro, cada área contínua com chuva de **pelo menos
-0,1 mm/h**: contorno, trajetória, área, taxa máxima e média, velocidade, rumo,
+0,5 mm/h** (0,1 até 26/12/2026): contorno, trajetória, área, taxa máxima e média, velocidade, rumo,
 tempo de vida e a história do sistema (até 12 h).
 
 - **Nada a baixar.** Lê os quadros que o `amaview-gsmap` já guarda (um byte
-  por ponto; `q > 0` é exatamente ≥ 0,1 mm/h) e roda com `--network none`.
+  por ponto; perto de 0,5 mm/h o passo é de ~0,07) e roda com `--network none`.
 - **Nada a construir.** Roda na imagem do rastreio de nuvens (`pyfortracc_ir`,
   a mesma biblioteca), com o `rastreio.py` montado só para leitura; raiz do
   container só leitura, 1 núcleo, 2 GB, `cpu-shares` 256.
@@ -709,7 +709,7 @@ tempo de vida e a história do sistema (até 12 h).
   compara os índices e só então o container sobe. Medido em 03/11/2026: ~4,5 s
   de processador e < 650 MB por horário novo (~0,25% de um núcleo na média); a
   primeira rodada, as 48 h de uma vez, ~6 min.
-- **Parâmetros**: limiar 0,1 mm/h (`>=`), sistema com 5 pontos ou mais
+- **Parâmetros**: limiar 0,5 mm/h (`>=`, `LIMIAR` no `rastreio.py`), sistema com 5 pontos ou mais
   (~600 km²), 30 min entre horários, as correções de divisão, fusão, fluxo
   óptico e validação do pyForTraCC ligadas. Sem previsão. Horário que chega
   depois de um mais novo já rastreado fica de fora (o rastreio só anda para a
@@ -721,7 +721,8 @@ tempo de vida e a história do sistema (até 12 h).
   sistemas recomeçam do 1. Depois de uma parada longa do GSMaP: desligar este
   timer até as 48 h do GSMaP estarem de volta (ele baixa da hora mais nova para
   a mais velha, e o rastreio não volta atrás). Para refazer: parar o timer, apagar as duas pastas,
-  ligar de novo.
+  ligar de novo. Mudou o limiar: subir `VERSAO` (os quadros têm cache imutável), recomeçar o estado
+  e apontar o app para a versão nova; os quadros da antiga saem sozinhos em 48 h.
 
 | Peça | Onde |
 |---|---|
@@ -729,8 +730,8 @@ tempo de vida e a história do sistema (até 12 h).
 | `rastreio-chuva/amaview-rastreio-chuva.{service,timer}` | a cada 5 min, `docker run --rm` como `amaview-rastreio-chuva`, estado em `/var/lib/amaview-rastreio-chuva`, saída em `/var/cache/amaview-rastreio-chuva` |
 | `rastreio-chuva/nginx-locais.conf` | `/rastreio-chuva/`: quadros imutáveis (`gzip_static`), índice `no-cache`, CORS |
 
-URL: `/rastreio-chuva/v1/indice.json` (quadros `{c, p, n, km2, pmax}`) e
-`/rastreio-chuva/v1/quadros/AAAAMMDDHHNN.geojson` (o carimbo é o do GSMaP, o
+URL: `/rastreio-chuva/v2/indice.json` (quadros `{c, p, n, km2, pmax}`) e
+`/rastreio-chuva/v2/quadros/AAAAMMDDHHNN.geojson` (o carimbo é o do GSMaP, o
 início da hora UTC): contornos `k: "c"` (`uid, st, vida, km2, pmax, pmed, dp,
 exp, vel, rumo, hist`) e trajetórias `k: "t"`.
 

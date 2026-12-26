@@ -2,12 +2,12 @@
 """
 Rastreio da chuva por satélite para o AmaView: o pyForTraCC sobre o GSMaP_NOW
 que o `amaview-gsmap` já guarda (recorte NSA, 442 × 594 pontos de 0,1°),
-acompanhando cada área contínua com chuva de pelo menos 0,1 mm/h de um
+acompanhando cada área contínua com chuva de pelo menos 0,5 mm/h de um
 horário para o outro.
 
-- **Sem download.** Lê os quadros de `gsmap/v1/quadros/` (um byte por ponto;
-  `q > 0` ⇔ chuva ≥ 0,1 mm/h, exato: ver `codificar` no gsmap.py). Roda sem
-  rede nenhuma (`docker run --network none`).
+- **Sem download.** Lê os quadros de `gsmap/v1/quadros/` (um byte por ponto,
+  em passos de ~0,07 mm/h perto do limiar: entra o ponto que decodifica 0,5 ou
+  mais, ver `codificar` no gsmap.py). Roda sem rede nenhuma (`docker run --network none`).
 - **Sem imagem nova.** Roda na imagem do rastreio de nuvens (`pyfortracc_ir`,
   a mesma biblioteca), com este arquivo montado só para leitura: o disco não
   ganha nada além dos quadros publicados (~20 MB nas 48 h).
@@ -24,8 +24,8 @@ horário para o outro.
 
 Saída (abaixo de RASTREIO_PUBLICA, servida pelo nginx em /rastreio-chuva/vN/):
 
-  rastreio-chuva/v1/indice.json                     quadros (o app lê a cada minuto)
-  rastreio-chuva/v1/quadros/AAAAMMDDHHNN.geojson    contornos (k: "c") e trajetórias (k: "t")
+  rastreio-chuva/v2/indice.json                     quadros (o app lê a cada minuto)
+  rastreio-chuva/v2/quadros/AAAAMMDDHHNN.geojson    contornos (k: "c") e trajetórias (k: "t")
 
 AAAAMMDDHHNN é o início da hora do GSMaP (UTC), o mesmo nome do quadro da
 chuva. Um quadro publicado nunca muda; o índice é refeito do disco.
@@ -45,7 +45,8 @@ import time
 from datetime import datetime, timedelta, timezone
 
 # Sobe quando o conteúdo dos quadros muda (cache imutável de 1 ano no navegador).
-VERSAO = 1
+# v2 (26/12/2026): limiar de 0,5 mm/h; a v1 era de 0,1.
+VERSAO = 2
 GSMAP = pathlib.Path(os.environ.get("RASTREIO_GSMAP", "/gsmap"))
 DADOS = pathlib.Path(os.environ.get("RASTREIO_DADOS", "/dados"))
 PUBLICA = pathlib.Path(os.environ.get("RASTREIO_PUBLICA", "/publica")) / "rastreio-chuva" / f"v{VERSAO}"
@@ -60,7 +61,7 @@ JANELA_DE_ENTRADA = 4
 # Primeira rodada (sem estado): as 48 h inteiras, em blocos.
 LOTE = 24
 
-LIMIAR = 0.1  # mm/h
+LIMIAR = 0.5  # mm/h
 # Áreas menores que 5 pontos (~600 km²) não viram sistema: chuva isolada de um ou dois pontos.
 MIN_PONTOS = 5
 CADENCIA = 30  # min entre horários do GSMaP_NOW
@@ -415,11 +416,15 @@ def indice(horarios):
 
 
 def limpar():
-    """Fora da janela: quadros publicados (48 h) e tabelas do pyForTraCC (13 h)."""
+    """Fora da janela: quadros publicados (48 h, também os de versões antigas) e tabelas do pyForTraCC (13 h)."""
     limite = limite_da_janela()
-    for f in (PUBLICA / "quadros").glob("*.geojson*"):
+    for f in PUBLICA.parent.glob("v*/quadros/*.geojson*"):
         if f.name[:12] < limite:
             f.unlink(missing_ok=True)
+    # Versão antiga sem quadro nenhum: ninguém mais a usa.
+    for v in PUBLICA.parent.glob("v*"):
+        if v != PUBLICA and not any((v / "quadros").glob("*.geojson")):
+            shutil.rmtree(v, ignore_errors=True)
     corte = (agora() - GUARDAR_TABELAS).strftime(FMT_PYF)
     for sub in ("trackingtable", "geometry"):
         for f in (DADOS / "saida/track" / sub).rglob("*"):

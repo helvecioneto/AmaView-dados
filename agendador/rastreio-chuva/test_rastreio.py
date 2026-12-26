@@ -25,7 +25,7 @@ class Pastas(unittest.TestCase):
         self.publica = self.tmp / "publica"
         self.dados = self.tmp / "dados"
         for nome, valor in (("GSMAP", self.gsmap), ("DADOS", self.dados),
-                            ("PUBLICA", self.publica / "rastreio-chuva" / "v1")):
+                            ("PUBLICA", self.publica / "rastreio-chuva" / "v2")):
             p = mock.patch.object(rastreio, nome, valor)
             p.start()
             self.addCleanup(p.stop)
@@ -103,7 +103,7 @@ class TestContas(unittest.TestCase):
         self.assertAlmostEqual((nl["lat_max"] - nl["lat_min"]) / nl["y_dim"], 0.1)
         self.assertAlmostEqual(nl["lat_max"], 22.1)
         self.assertAlmostEqual(nl["lon_min"], -89.4)
-        self.assertEqual(nl["thresholds"], [0.1])
+        self.assertEqual(nl["thresholds"], [0.5])
         self.assertEqual(nl["operator"], ">=")
 
 
@@ -126,7 +126,7 @@ class TestPublicacao(Pastas):
             {"properties": {"k": "t"}}]})
         rastreio.indice(rastreio.horarios_do_gsmap())
         i = json.loads((rastreio.PUBLICA / "indice.json").read_text())
-        self.assertEqual(i["limiar_mmh"], 0.1)
+        self.assertEqual(i["limiar_mmh"], 0.5)
         self.assertEqual(i["quadros"], [{"c": "202611021200", "p": "s", "n": 2, "km2": 150, "pmax": 3.5}])
 
     def test_limpar_apaga_o_que_saiu_da_janela(self):
@@ -144,6 +144,22 @@ class TestPublicacao(Pastas):
         rastreio.limpar()
         self.assertEqual(sorted(f.name for f in pasta.iterdir()), [f"{novo}.geojson", f"{novo}.geojson.gz"])
         self.assertEqual([f.stem for f in tabelas.iterdir()], [t_nova])
+
+    def test_limpar_esvazia_a_versao_antiga_e_depois_a_apaga(self):
+        velho = (datetime.utcnow() - timedelta(hours=49)).strftime("%Y%m%d%H%M")
+        novo = (datetime.utcnow() - timedelta(hours=1)).strftime("%Y%m%d%H%M")
+        antiga = rastreio.PUBLICA.parent / "v1"
+        for c in (velho, novo):
+            rastreio.gravar_json(antiga / "quadros" / f"{c}.geojson", {}, comprimido=True)
+        rastreio.gravar_json(antiga / "indice.json", {})
+        self.publicar(novo)
+        rastreio.limpar()
+        self.assertEqual(sorted(f.name for f in (antiga / "quadros").iterdir()), [f"{novo}.geojson", f"{novo}.geojson.gz"])
+        for f in (antiga / "quadros").iterdir():
+            f.unlink()
+        rastreio.limpar()
+        self.assertFalse(antiga.exists())
+        self.assertTrue((rastreio.PUBLICA / "quadros" / f"{novo}.geojson").exists())
 
 
 if __name__ == "__main__":
