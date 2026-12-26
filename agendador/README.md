@@ -663,8 +663,15 @@ A taxa de chuva horária do [GSMaP](https://sharaku.eorc.jaxa.jp/GSMaP/guide.htm
   regravado a cada arquivo; arquivo que falha espera 30 min. O de satélite
   substituído pelo ajustado fica mais 10 min no disco (o índice que o
   navegador tem ainda aponta para ele), e o 404 não tem cache imutável.
-- **Conta**: o cadastro da JAXA é grátis e dá usuário e senha para o servidor
-  `hokusai.eorc.jaxa.jp` por SFTP (FTPS, com TLS obrigatório, só pedido de
+- **Dois servidores, a mesma árvore de pastas**: primeiro o HTTPS aberto da
+  JAXA, `https://ghrsst.jaxa.jp/nrt/gsmap/rainmap/`, sem conta; o que falhar
+  nele (arquivo a arquivo) vem do SFTP. O SFTP também é consultado quando o
+  HTTPS responde mas a hora mais nova do `latest/` começou há mais de 150 min.
+  Servidor que não atende sai da rodada na primeira tentativa (20 s). O log diz
+  por onde veio (`via https`). Motivo: o SFTP parou de atender em 19/11/2026.
+  `GSMAP_HTTPS` troca o endereço (vazio: só o SFTP).
+- **Conta (só da reserva)**: o cadastro da JAXA é grátis e dá usuário e senha
+  para o servidor `hokusai.eorc.jaxa.jp` por SFTP (FTPS, com TLS obrigatório, só pedido de
   propósito: `amaview chave gsmap ftps`; nunca FTP aberto, nem troca automática
   de protocolo quando o SFTP falha). `amaview chave gsmap` pede os
   dois na tela, testa com uma listagem e grava um netrc 640
@@ -676,7 +683,7 @@ A taxa de chuva horária do [GSMaP](https://sharaku.eorc.jaxa.jp/GSMaP/guide.htm
 
 | Peça | Onde |
 |---|---|
-| `gsmap/gsmap.py` | uma rodada: lista, baixa, recorta, codifica, indexa e apaga o velho; `arquivo ARQ` converte um arquivo local; `listar` confere a conta |
+| `gsmap/gsmap.py` | uma rodada: lista, baixa, recorta, codifica, indexa e apaga o velho; `arquivo ARQ` converte um arquivo local; `listar` lista o `latest/` |
 | `gsmap/amaview-gsmap.{service,timer}` | a cada 5 min, usuário `amaview-gsmap`, `/var/cache/amaview-gsmap` |
 | `gsmap/nginx-locais.conf` | `/gsmap/`: quadros imutáveis (`gzip_static`), índice `no-cache`, CORS |
 
@@ -711,7 +718,9 @@ tempo de vida e a história do sistema (até 12 h).
   `.geojson.gz` ao lado, `gzip_static`) e ~4 MB de estado (as tabelas do
   pyForTraCC ficam 13 h: a história e a ligação bastam).
 - O estado em `/var/lib/amaview-rastreio-chuva` não é cache: apagado, os
-  sistemas recomeçam do 1. Para refazer: parar o timer, apagar as duas pastas,
+  sistemas recomeçam do 1. Depois de uma parada longa do GSMaP: desligar este
+  timer até as 48 h do GSMaP estarem de volta (ele baixa da hora mais nova para
+  a mais velha, e o rastreio não volta atrás). Para refazer: parar o timer, apagar as duas pastas,
   ligar de novo.
 
 | Peça | Onde |

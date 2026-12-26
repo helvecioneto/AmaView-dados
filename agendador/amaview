@@ -8,7 +8,7 @@
 #   amaview renovar-ip   emite/renova o certificado do IP (o timer chama; manual também serve)
 #   amaview chave F      grava a chave da qualidade do ar (F = purpleair | openaq; sem eco; testa antes)
 #   amaview chave F remover   apaga a chave (a fonte sai na próxima rodada)
-#   amaview chave gsmap [ftps]  grava a conta da JAXA (usuário e senha do GSMaP; sem eco; testa antes por SFTP, ou FTPS)
+#   amaview chave gsmap [ftps]  grava a conta da JAXA para a reserva do GSMaP (SFTP; o principal é HTTPS aberto, sem conta; sem eco; testa antes por SFTP, ou FTPS)
 #   amaview chave cemaden       grava a conta da PED do CEMADEN (e-mail e senha; sem eco; testa antes)
 #   amaview chave openwaters    grava o token opcional do AIS (embarcações; sem eco)
 #   amaview chave redemet       grava a chave da API da REDEMET (radares do DECEA; sem eco; testa antes)
@@ -951,10 +951,10 @@ PY
   echo "  em disco: $(du -sh /var/cache/amaview-fumaca 2>/dev/null | cut -f1)"
 }
 
-# Chuva por satélite (agendador/gsmap): o GSMaP_NOW da JAXA, com a conta do
-# cadastro (/etc/amaview/gsmap.netrc, gravada pelo `amaview chave gsmap`);
-# escreve em /var/cache/amaview-gsmap, que o nginx serve. Sem a conta, o
-# timer fica desligado.
+# Chuva por satélite (agendador/gsmap): o GSMaP_NOW da JAXA, do HTTPS aberto
+# (ghrsst.jaxa.jp) e, se ele falhar, do SFTP com a conta do cadastro
+# (/etc/amaview/gsmap.netrc, gravada pelo `amaview chave gsmap`); escreve em
+# /var/cache/amaview-gsmap, que o nginx serve. Sem a conta, só o HTTPS.
 GSMAP_SERVIDOR="hokusai.eorc.jaxa.jp"
 GSMAP_NETRC="/etc/amaview/gsmap.netrc"
 GSMAP_HOSTS="/etc/amaview/gsmap_known_hosts"
@@ -972,12 +972,11 @@ instalar_gsmap() {
   sudo install -m 644 -o amaview-gsmap -g amaview-gsmap "$GSMAP_HOSTS" /var/lib/amaview-gsmap/.ssh/known_hosts
   sudo cp "$DESTINO/agendador/gsmap/amaview-gsmap.service" "$DESTINO/agendador/gsmap/amaview-gsmap.timer" /etc/systemd/system/
   sudo systemctl daemon-reload
-  if ! sudo test -s "$GSMAP_NETRC"; then
-    sudo systemctl disable --now amaview-gsmap.timer >/dev/null 2>&1
-    amarelo "  sem a conta da JAXA — rode: amaview chave gsmap"
-    return 0
+  if sudo test -s "$GSMAP_NETRC"; then
+    sudo chown root:amaview-gsmap "$GSMAP_NETRC" && sudo chmod 640 "$GSMAP_NETRC"
+  else
+    amarelo "  sem a conta da JAXA: só o HTTPS, sem a reserva por SFTP (amaview chave gsmap)"
   fi
-  sudo chown root:amaview-gsmap "$GSMAP_NETRC" && sudo chmod 640 "$GSMAP_NETRC"
   sudo systemctl enable amaview-gsmap.timer >/dev/null 2>&1
   sudo systemctl restart amaview-gsmap.timer && verde "  amaview-gsmap.timer ligado (a cada 5 min)"
 }
@@ -1193,10 +1192,8 @@ situacao_terreno() {
 
 situacao_gsmap() {
   titulo "Chuva por satélite (GSMaP)"
-  if ! sudo test -s "$GSMAP_NETRC" 2>/dev/null; then
-    amarelo "  sem a conta da JAXA — rode: amaview chave gsmap"
-    return 0
-  fi
+  sudo test -s "$GSMAP_NETRC" 2>/dev/null \
+    || amarelo "  sem a conta da JAXA: só o HTTPS, sem a reserva por SFTP (amaview chave gsmap)"
   systemctl is-active --quiet amaview-gsmap.timer \
     && verde "  timer ligado" || vermelho "  timer desligado — rode: amaview instalar"
   python3 - <<'PY' 2>/dev/null || amarelo "  sem índice ainda em /var/cache/amaview-gsmap"
@@ -1224,8 +1221,7 @@ gravar_conta_gsmap() {
   local acao="${1:-}"
   titulo "Conta da JAXA (GSMaP)"
   if [ "$acao" = "remover" ]; then
-    sudo systemctl disable --now amaview-gsmap.timer >/dev/null 2>&1
-    sudo rm -f "$GSMAP_NETRC" /etc/amaview/gsmap.conf && verde "  conta apagada; o timer foi desligado"
+    sudo rm -f "$GSMAP_NETRC" /etc/amaview/gsmap.conf && verde "  conta apagada; a chuva segue pelo HTTPS, sem reserva"
     return 0
   fi
   if ! getent group amaview-gsmap >/dev/null || ! sudo test -s "$GSMAP_HOSTS"; then

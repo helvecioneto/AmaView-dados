@@ -20,9 +20,12 @@ GOES-19.
   um byte por ponto, raiz quadrada (ver `codificar`).
 - **48 h, no máximo.** O diretório `latest/` do servidor da JAXA tem as
   últimas 24 h; o que falta das 48 h vem do arquivo por dia (`half_hour_G/`).
-- Roda pelo `amaview-gsmap.timer` (a cada 5 min). A conta (usuário e senha
-  do cadastro da JAXA) fica em /etc/amaview/gsmap.netrc, gravada pelo
-  `amaview chave gsmap`; sem ela, a rodada só avisa e sai.
+- **Dois servidores, a mesma árvore de pastas.** Primeiro o HTTPS aberto da
+  JAXA (`ghrsst.jaxa.jp/nrt/gsmap/rainmap`), sem conta; o que falhar nele vem
+  do SFTP (`hokusai.eorc.jaxa.jp`), que ficou fora do ar de 19/11 a pelo menos
+  26/12/2026. A reserva pede a conta do cadastro da JAXA, em
+  /etc/amaview/gsmap.netrc (`amaview chave gsmap`); sem ela, só o HTTPS.
+- Roda pelo `amaview-gsmap.timer` (a cada 5 min).
 
 Saída (abaixo de GSMAP_RAIZ, servida pelo nginx em /gsmap/vN/):
 
@@ -32,7 +35,7 @@ Saída (abaixo de GSMAP_RAIZ, servida pelo nginx em /gsmap/vN/):
 
   gsmap.py                 uma rodada (o que o timer chama)
   gsmap.py arquivo ARQ     converte um arquivo local (.dat ou .dat.gz) e imprime o resumo (teste)
-  gsmap.py listar          lista o latest/ do servidor (confere a conta)
+  gsmap.py listar          lista o latest/ (do HTTPS ou, se ele falhar, do SFTP)
 """
 import gzip
 import json
@@ -51,6 +54,9 @@ RAIZ = os.environ.get("GSMAP_RAIZ", "/var/cache/amaview-gsmap")
 PASTA = os.path.join(RAIZ, "gsmap", f"v{VERSAO}")
 QUADROS = os.path.join(PASTA, "quadros")
 ESTADO = os.path.join(RAIZ, "estado.json")
+# A fonte principal: HTTPS aberto, sem conta. Vazio = só o SFTP.
+HTTPS = os.environ.get("GSMAP_HTTPS", "https://ghrsst.jaxa.jp/nrt/gsmap/rainmap").rstrip("/")
+# A reserva, com a conta do cadastro.
 NETRC = os.environ.get("GSMAP_NETRC", "/etc/amaview/gsmap.netrc")
 SERVIDOR = os.environ.get("GSMAP_SERVIDOR", "hokusai.eorc.jaxa.jp")
 # SFTP (porta 22) é o que a JAXA documenta hoje; `ftp` (sempre com TLS
@@ -68,6 +74,9 @@ TEMPO_MAX_S = 600
 RELISTAR_S = 1800
 # Arquivo que falhou: tentar de novo só depois disto.
 ESPERA_FALHA_S = 1800
+# A hora mais nova do latest/ começou há 60–95 min no normal. Passou disto, a
+# fonte principal responde mas parou de receber: olhar também a reserva.
+LATEST_PARADO = timedelta(minutes=150)
 
 # Grade global do GSMaP: 3600 × 1200 pontos de 0,1°, de 60°N a 60°S; o
 # primeiro ponto tem centro em (59,95°N; 0,05°E), linha a linha para o sul,
@@ -195,7 +204,7 @@ def converter(bruto: bytes) -> tuple[bytes, dict]:
 
 
 # ---------------------------------------------------------------------------
-# Servidor da JAXA (curl: SFTP com a chave do servidor em ~/.ssh/known_hosts)
+# Servidores da JAXA (curl: HTTPS aberto; SFTP com a chave do servidor em ~/.ssh/known_hosts)
 
 
 def tem_conta() -> bool:
@@ -205,25 +214,83 @@ def tem_conta() -> bool:
         return False
 
 
-def curl(caminho: str, listar: bool = False, tempo: int = 120) -> bytes:
-    url = f"{PROTOCOLO}://{SERVIDOR}{caminho}"
-    cmd = ["curl", "-sS", "--fail", "--netrc-file", NETRC, "--connect-timeout", "20", "--max-time", str(tempo)]
+class ForaDoAr(RuntimeError):
+    """O servidor não atendeu (nome, conexão, TLS ou conta): não adianta insistir nesta rodada."""
+
+
+# curl: sem nome (5, 6), sem conexão (7), TLS (35, 60), conta ou chave recusada (67, 79).
+ERROS_DO_SERVIDOR = {5, 6, 7, 35, 60, 67, 79}
+
+# Fontes que não atenderam nesta rodada: sem isto, cada arquivo esperaria 20 s por elas.
+fora: set[str] = set()
+# Pedidos atendidos por fonte nesta rodada (vai para o log).
+atendidos: dict[str, int] = {}
+
+
+def executar(cmd: list[str], url: str, caminho: str, tempo: int) -> bytes:
+    base = ["curl", "-sS", "--fail", "--connect-timeout", "20", "--max-time", str(tempo)]
+    r = subprocess.run([*base, *cmd, url], capture_output=True, timeout=tempo + 30)
+    if r.returncode != 0:
+        linhas = r.stderr.decode(errors="replace").strip().splitlines()
+        erro = linhas[-1] if linhas else ""
+        # 28 é qualquer tempo esgotado: com "bytes received" o servidor atendeu e o arquivo é que demorou.
+        sem_servidor = r.returncode in ERROS_DO_SERVIDOR or (r.returncode == 28 and "bytes received" not in erro)
+        raise (ForaDoAr if sem_servidor else RuntimeError)(f"curl {r.returncode} em {caminho}: {erro}")
+    return r.stdout
+
+
+def curl_https(caminho: str, listar: bool, tempo: int) -> bytes:
+    # Sem --netrc: a conta é do SFTP e nunca vai para este servidor.
+    corpo = executar(["--proto", "=https"], HTTPS + caminho, caminho, tempo)
+    if not listar:
+        return corpo
+    nomes = re.findall(r'href="([^"/?]+)"', corpo.decode(errors="replace"))
+    if not any(ler_nome(n) for n in nomes):
+        # 200 sem nenhum arquivo do GSMaP: página de aviso, ou outra página no lugar.
+        raise RuntimeError(f"nenhum arquivo do GSMaP na página de {caminho}")
+    return "\n".join(nomes).encode()
+
+
+def curl_sftp(caminho: str, listar: bool, tempo: int) -> bytes:
+    cmd = ["--netrc-file", NETRC]
     if PROTOCOLO == "ftp":
         # Só FTPS: a senha nunca vai em texto claro.
         cmd.append("--ssl-reqd")
     if listar:
         cmd.append("--list-only")
-    r = subprocess.run([*cmd, url], capture_output=True, timeout=tempo + 30)
-    if r.returncode != 0:
-        erro = r.stderr.decode(errors="replace").strip().splitlines()
-        raise RuntimeError(f"curl {r.returncode} em {caminho}: {erro[-1] if erro else ''}")
-    return r.stdout
+    return executar(cmd, f"{PROTOCOLO}://{SERVIDOR}{caminho}", caminho, tempo)
 
 
-def listar(pasta: str) -> dict[tuple[str, str], str]:
+def fontes() -> list[str]:
+    """Na ordem de preferência: o HTTPS aberto e, com a conta, o SFTP."""
+    return (["https"] if HTTPS else []) + ([PROTOCOLO] if tem_conta() else [])
+
+
+def curl(caminho: str, listar: bool = False, tempo: int = 120, so: str | None = None) -> bytes:
+    """O arquivo (ou os nomes da pasta) da primeira fonte que o entregar; `so` restringe a uma."""
+    erros = []
+    for fonte in fontes():
+        if fonte in fora or (so and fonte != so):
+            continue
+        try:
+            dado = (curl_https if fonte == "https" else curl_sftp)(caminho, listar, tempo)
+            atendidos[fonte] = atendidos.get(fonte, 0) + 1
+            return dado
+        except ForaDoAr as e:
+            fora.add(fonte)
+            erros.append(f"{fonte}: {e}")
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            erros.append(f"{fonte}: {e}")
+    if not erros:
+        raise ForaDoAr(f"nenhum servidor da JAXA atende ({caminho})")
+    raise RuntimeError(" | ".join(erros))
+
+
+def listar(pasta: str, so: str | None = None) -> dict[tuple[str, str], str]:
     """(carimbo, produto) → caminho no servidor, dos arquivos horários de uma pasta."""
     saida = {}
-    for nome in curl(pasta, listar=True, tempo=60).decode(errors="replace").split():
+    pedido = {"so": so} if so else {}
+    for nome in curl(pasta, listar=True, tempo=60, **pedido).decode(errors="replace").split():
         nome = nome.rsplit("/", 1)[-1]
         chave = ler_nome(nome)
         # No latest/ cada hora tem o arquivo "HHNN" e um link "HHNN_hhnn" para
@@ -342,6 +409,8 @@ def rodada(agora: datetime | None = None) -> dict:
     # O limite de tempo conta desde o começo: as listagens também gastam.
     inicio = time.time()
     agora = agora or datetime.now(timezone.utc)
+    fora.clear()
+    atendidos.clear()
     os.makedirs(QUADROS, exist_ok=True)
     estado = ler_json(ESTADO, {})
     listadas: dict[str, float] = estado.get("listadas", {})
@@ -382,6 +451,12 @@ def rodada(agora: datetime | None = None) -> dict:
     erros = []
     try:
         latest = listar("/now/latest/")
+        mais_nova = max((instante(c) for c, _ in latest), default=None)
+        if "https" in atendidos and PROTOCOLO in fontes() and (mais_nova is None or agora - mais_nova > LATEST_PARADO):
+            try:
+                latest = {**listar("/now/latest/", so=PROTOCOLO), **latest}
+            except Exception as e:  # noqa: BLE001 — fica o que o HTTPS listou
+                erros.append(str(e))
         # Pendente do latest/ que não está mais nele (passou das 24 h): o
         # caminho morreu — a hora vem do arquivo do dia.
         for chave in [k for k, caminho in remotos.items() if caminho.startswith("/now/latest/") and k not in latest]:
@@ -441,6 +516,10 @@ def rodada(agora: datetime | None = None) -> dict:
             # A hora nova no ar já: uma rodada interrompida não perde o que baixou.
             publicar_indice()
             print(f"{c}-{p}: máx {r['max']} mm/h, {r['f1'] * 100:.1f}% ≥ 1 mm/h ({time.time() - t0:.1f} s)")
+        except ForaDoAr as e:
+            # Nenhum servidor: o arquivo não tem culpa e fica pendente, sem a espera de 30 min.
+            erros.append(str(e))
+            break
         except Exception as e:  # noqa: BLE001
             falhas += 1
             falhados[f"{c}-{p}"] = time.time()
@@ -463,7 +542,7 @@ def rodada(agora: datetime | None = None) -> dict:
     escrever_atomico(ESTADO, json.dumps(estado).encode())
     # Faltando de verdade: a JAXA já devia ter publicado (mais de 1 h desde o início da hora).
     faltam = sum(1 for c in esperados if c not in publicados and instante(c) <= agora - timedelta(hours=1))
-    return {"feitos": feitos, "falhas": falhas, "removidos": removidos, "quadros": len(indice["quadros"]), "faltam": faltam, "erros": erros}
+    return {"feitos": feitos, "falhas": falhas, "removidos": removidos, "quadros": len(indice["quadros"]), "faltam": faltam, "erros": erros, "fontes": dict(atendidos)}
 
 
 def main(argv: list[str]) -> int:
@@ -472,8 +551,8 @@ def main(argv: list[str]) -> int:
             quadro, r = converter(f.read())
         print(json.dumps({"bytes": len(quadro), "grade": GRADE, **r}))
         return 0
-    if not tem_conta():
-        print(f"sem conta da JAXA em {NETRC} — rode: sudo amaview chave gsmap", file=sys.stderr)
+    if not fontes():
+        print(f"sem fonte: GSMAP_HTTPS vazio e sem conta da JAXA em {NETRC} (sudo amaview chave gsmap)", file=sys.stderr)
         return 0
     if len(argv) >= 2 and argv[1] == "listar":
         for (c, p), caminho in sorted(listar("/now/latest/").items()):
@@ -483,11 +562,12 @@ def main(argv: list[str]) -> int:
     r = rodada()
     print(
         f"rodada: {r['feitos']} novos, {r['falhas']} falhas, {r['removidos']} removidos; "
-        f"{r['quadros']} no índice, {r['faltam']} horários faltando ({time.time() - t0:.0f} s)"
+        f"{r['quadros']} no índice, {r['faltam']} horários faltando; "
+        f"via {', '.join(r['fontes']) or 'nenhum servidor'} ({time.time() - t0:.0f} s)"
     )
     for e in r["erros"]:
         print(f"aviso: {e}", file=sys.stderr)
-    # Sem nada listado (conta recusada, servidor fora): falha visível no systemd.
+    # Sem nada listado (os dois servidores fora): falha visível no systemd.
     return 1 if r["erros"] and r["quadros"] == 0 else 0
 
 

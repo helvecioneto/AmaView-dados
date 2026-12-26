@@ -239,5 +239,107 @@ class TesteRodada(unittest.TestCase):
         self.assertEqual(self.indice()["quadros"], [])
 
 
+PAGINA = """<html><body><pre><a href="../">../</a>
+<a href="gsmap_gauge_now.20261225.2300.dat.gz">gsmap_gauge_now.20261225.2300.dat.gz</a>   26-Dec-2026 00:02   1899264
+<a href="gsmap_now_rain.20261225.2300.nc">gsmap_now_rain.20261225.2300.nc</a>   26-Dec-2026 00:01   4088803
+</pre></body></html>"""
+
+
+class TesteFontes(unittest.TestCase):
+    """HTTPS primeiro, SFTP de reserva: o curl do sistema é trocado por respostas prontas."""
+
+    def setUp(self):
+        self.pedidos: list[list[str]] = []
+        self.https = (0, b"arquivo", b"")
+        self.sftp = (0, b"da reserva", b"")
+        self.conta = True
+        for p in [
+            mock.patch.object(gsmap.subprocess, "run", self.executar),
+            mock.patch.object(gsmap, "tem_conta", lambda: self.conta),
+            mock.patch.object(gsmap, "PROTOCOLO", "sftp"),
+        ]:
+            p.start()
+            self.addCleanup(p.stop)
+        gsmap.fora.clear()
+        gsmap.atendidos.clear()
+
+    def executar(self, cmd, **_):
+        self.pedidos.append(cmd)
+        rc, saida, erro = self.https if cmd[-1].startswith("https://") else self.sftp
+        return mock.Mock(returncode=rc, stdout=saida, stderr=erro)
+
+    def servidores(self):
+        return [c[-1].split("://")[0] for c in self.pedidos]
+
+    def test_https_primeiro_e_sem_a_conta(self):
+        self.assertEqual(gsmap.curl("/now/latest/x.dat.gz"), b"arquivo")
+        self.assertEqual(self.pedidos[0][-1], "https://ghrsst.jaxa.jp/nrt/gsmap/rainmap/now/latest/x.dat.gz")
+        self.assertEqual(self.servidores(), ["https"])
+        self.assertFalse(any("netrc" in a for a in self.pedidos[0]), "a senha é do SFTP")
+
+    def test_pagina_de_indice(self):
+        self.https = (0, PAGINA.encode(), b"")
+        self.assertEqual(gsmap.listar("/now/latest/"), {("202612252300", "g"): "/now/latest/gsmap_gauge_now.20261225.2300.dat.gz"})
+
+    def test_arquivo_que_falta_vem_da_reserva(self):
+        self.https = (22, b"", b"curl: (22) The requested URL returned error: 404")
+        self.assertEqual(gsmap.curl("/a"), b"da reserva")
+        gsmap.curl("/b")
+        self.assertEqual(self.servidores(), ["https", "sftp"] * 2, "um 404 não tira o HTTPS da rodada")
+
+    def test_https_fora_nao_e_tentado_de_novo(self):
+        self.https = (28, b"", b"curl: (28) Failed to connect to ghrsst.jaxa.jp port 443 after 20006 ms: Timeout was reached")
+        gsmap.curl("/a")
+        gsmap.curl("/b")
+        self.assertEqual(self.servidores(), ["https", "sftp", "sftp"])
+
+    def test_arquivo_lento_nao_e_servidor_fora(self):
+        self.https = (28, b"", b"curl: (28) Operation timed out after 120001 milliseconds with 1000 out of 2000 bytes received")
+        gsmap.curl("/a")
+        self.assertNotIn("https", gsmap.fora)
+
+    def test_pagina_sem_arquivos_vai_para_a_reserva(self):
+        self.https = (0, b"<html>Em manutencao <a href='/'>portal</a></html>", b"")
+        self.sftp = (0, b"gsmap_gauge_now.20261225.2300.dat.gz\n", b"")
+        self.assertEqual(list(gsmap.listar("/now/latest/")), [("202612252300", "g")])
+
+    def test_sem_conta_so_https(self):
+        self.conta = False
+        self.https = (22, b"", b"curl: (22) 404")
+        with self.assertRaises(RuntimeError):
+            gsmap.curl("/a")
+        self.assertEqual(self.servidores(), ["https"])
+
+    def test_os_dois_fora(self):
+        self.https = self.sftp = (7, b"", b"curl: (7) Failed to connect")
+        with self.assertRaises(RuntimeError):
+            gsmap.curl("/a")
+        with self.assertRaises(gsmap.ForaDoAr):
+            gsmap.curl("/b")
+        self.assertEqual(len(self.pedidos), 2, "a segunda nem tenta")
+
+    def test_latest_parado_olha_a_reserva(self):
+        with tempfile.TemporaryDirectory() as d:
+            pasta = os.path.join(d, "gsmap", "v1")
+            velho, novo = "gsmap_gauge_now.20261225.1800.dat.gz", "gsmap_gauge_now.20261225.2300.dat.gz"
+            bruto = gzip.compress(global_sintetico({(-60.0, -3.0): 5.0}))
+
+            def executar(cmd, **_):
+                url = cmd[-1]
+                https = url.startswith("https://")
+                if url.endswith("/now/latest/"):
+                    return mock.Mock(returncode=0, stdout=(f'<a href="{velho}">' if https else novo).encode(), stderr=b"")
+                if url.endswith(velho if https else novo):
+                    return mock.Mock(returncode=0, stdout=bruto, stderr=b"")
+                return mock.Mock(returncode=22, stdout=b"", stderr=b"curl: (22) 404")
+
+            with mock.patch.multiple(gsmap, RAIZ=d, PASTA=pasta, QUADROS=os.path.join(pasta, "quadros"),
+                                     ESTADO=os.path.join(d, "estado.json")), \
+                    mock.patch.object(gsmap.subprocess, "run", executar):
+                r = gsmap.rodada(datetime(2026, 12, 26, 0, 17, tzinfo=timezone.utc))
+            self.assertEqual((r["feitos"], r["falhas"]), (2, 0))
+            self.assertEqual(set(r["fontes"]), {"https", "sftp"})
+
+
 if __name__ == "__main__":
     unittest.main()
